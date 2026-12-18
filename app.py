@@ -1,8 +1,6 @@
 import math
 import os
 import folium
-import google.auth
-from google.auth.transport.requests import Request
 import pandas as pd
 import requests
 import streamlit as st
@@ -13,7 +11,6 @@ st.set_page_config(page_title="AI 여행 동선 & 예산 플래너", page_icon="
 # ==========================================
 # 1. 기본 설정 및 파트너스 링크 관리
 # ==========================================
-PROJECT_ID = "project-87ada516-9994-47b8-ba1"
 DATA_FILE = "places.csv"
 
 AFFILIATE_LINKS = {
@@ -32,31 +29,31 @@ QUERY_TEMPLATES = [
 ]
 
 # ==========================================
-# 2. Google Places API (ADC 인증) 실시간 수집 함수
+# 2. Google Places API (API 키 방식) 실시간 수집 함수
 # ==========================================
-def get_credentials():
-    creds, default_proj = google.auth.default(
-        scopes=["https://www.googleapis.com/auth/cloud-platform"]
-    )
-    return creds, (PROJECT_ID or default_proj)
+def get_api_key():
+    if "GOOGLE_PLACES_API_KEY" in st.secrets:
+        return st.secrets["GOOGLE_PLACES_API_KEY"]
+    return os.environ.get("GOOGLE_PLACES_API_KEY", "")
 
 def fetch_and_save_city(city_name):
-    creds, active_proj = get_credentials()
-    if not creds.valid:
-        creds.refresh(Request())
+    api_key = get_api_key()
+    if not api_key:
+        raise ValueError(
+            "Streamlit Secrets에 GOOGLE_PLACES_API_KEY가 등록되어 있지 않습니다. "
+            "앱 Settings -> Secrets에 키를 추가해 주세요."
+        )
 
     url = "https://places.googleapis.com/v1/places:searchText"
     headers = {
         "Content-Type": "application/json",
-        "Authorization": f"Bearer {creds.token}",
+        "X-Goog-Api-Key": api_key,
         "X-Goog-FieldMask": (
             "places.id,places.displayName,places.location,"
             "places.rating,places.userRatingCount,places.primaryTypeDisplayName,"
             "places.priceLevel"
         ),
     }
-    if active_proj:
-        headers["X-Goog-User-Project"] = active_proj
 
     cost_map = {
         "PRICE_LEVEL_FREE": 0,
@@ -116,8 +113,10 @@ def fetch_and_save_city(city_name):
         df = df.sort_values(by=["city", "score"], ascending=[True, False]).reset_index(drop=True)
         df["rank"] = df.groupby("city").cumcount() + 1
         df.to_csv(DATA_FILE, index=False, encoding="utf-8-sig")
+        load_data.clear()
     return new_count
 
+@st.cache_data
 def load_data():
     if os.path.exists(DATA_FILE):
         return pd.read_csv(DATA_FILE)
@@ -278,7 +277,7 @@ if st.session_state.show_results and st.session_state.active_city:
                 icon=folium.Icon(color=colors[d % len(colors)], icon="info-sign"),
             ).add_to(m)
 
-    st_folium(m, width=700, height=400, use_container_width=True)
+    st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[])
 
     # 상세 일정표
     st.subheader("🗓️ 상세 일정 & 예상 경비 (구글 평점 랭크)")
