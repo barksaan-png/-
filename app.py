@@ -585,8 +585,8 @@ if st.session_state.show_results and st.session_state.active_city:
             for fl in fl_links:
                 c_txt, c_btn = st.columns([3, 1])
                 with c_txt:
-                    st.markdown(f"**{fl['name']}**  
-<span style='color:#6b7280;font-size:13px;'>{fl['desc']}</span>", unsafe_allow_html=True)
+                    st.markdown(f"**{fl['name']}**")
+                    st.markdown(f"<span style='color:#6b7280;font-size:13px;'>{fl['desc']}</span>", unsafe_allow_html=True)
                 with c_btn:
                     st.link_button("검색/예약 ↗", fl["url"], use_container_width=True)
 
@@ -598,8 +598,8 @@ if st.session_state.show_results and st.session_state.active_city:
             for hl in ht_links:
                 c_txt, c_btn = st.columns([3, 1])
                 with c_txt:
-                    st.markdown(f"**{hl['name']}**  
-<span style='color:#6b7280;font-size:13px;'>{hl['desc']}</span>", unsafe_allow_html=True)
+                    st.markdown(f"**{hl['name']}**")
+                    st.markdown(f"<span style='color:#6b7280;font-size:13px;'>{hl['desc']}</span>", unsafe_allow_html=True)
                 with c_btn:
                     st.link_button("최저가 보기 ↗", hl["url"], use_container_width=True)
 
