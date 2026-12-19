@@ -670,6 +670,8 @@ if "souvenir_target_day" not in st.session_state:
     st.session_state.souvenir_target_day = None
 if "custom_target_day" not in st.session_state:
     st.session_state.custom_target_day = None
+if "custom_target_time" not in st.session_state:
+    st.session_state.custom_target_time = "상관없음 (자동)"
 if "excluded_places" not in st.session_state:
     st.session_state.excluded_places = {}
 if "edit_course_mode" not in st.session_state:
@@ -742,10 +744,10 @@ with st.container(border=True):
 
     st.divider()
     st.subheader("3️⃣ 필수 테마 · 취향 옵션 (동선 반영)")
-    t1, t2, t3 = st.columns([2, 1, 1.2])
+    t1, t2, t3, t4 = st.columns([1.8, 1, 1, 1.1])
     with t1:
         custom_kw_input = st.text_input(
-            "🎯 꼭 가고 싶은 키워드 (쉼표로 구분, 예: 치이카와, 라멘, 지브리, 빈티지샵)",
+            "🎯 꼭 가고 싶은 키워드 (쉼표로 구분, 예: 치이카와, 라멘)",
             value="",
             placeholder="예: 치이카와, 라멘",
         )
@@ -754,9 +756,16 @@ with st.container(border=True):
         custom_day_choice = st.selectbox(
             "📅 키워드 방문 날짜",
             custom_day_options,
-            help="특정 날짜에 꼭 가고 싶다면 일차를 선택하세요. '자동 배치'를 고르면 최적 동선 날짜에 들어갑니다.",
+            help="특정 날짜에 꼭 가고 싶다면 일차를 선택하세요.",
         )
     with t3:
+        custom_time_options = ["상관없음 (자동)", "아침", "점심", "저녁", "야간"]
+        custom_time_choice = st.selectbox(
+            "⏰ 방문 시간대",
+            custom_time_options,
+            help="아침/점심/저녁/야간 중 원하는 시간대를 고르면 동선 순서에 반영됩니다.",
+        )
+    with t4:
         allow_repeat_input = st.text_input(
             "🍜 중복 허용 음식 (예: 라멘)",
             value="",
@@ -826,6 +835,7 @@ with st.container(border=True):
                 st.session_state.custom_target_day = None
             else:
                 st.session_state.custom_target_day = max(0, min(days - 1, int(custom_day_choice.replace("일차", "")) - 1))
+            st.session_state.custom_target_time = custom_time_choice
             st.session_state.custom_places = custom_found
             st.session_state.allow_repeat_kws = [k.strip() for k in allow_repeat_input.split(",") if k.strip()]
             st.session_state.active_city = dest_city
@@ -883,9 +893,9 @@ if st.session_state.show_results and st.session_state.active_city:
     visit_slots = [s for s in slots if "호텔" not in s]
     allow_repeat_kws = st.session_state.get("allow_repeat_kws", [])
 
-    # 입력받은 총 예산(전체 일정·전체 인원) -> 1일 예산 및 1인당 하루 최대 현지 예산 자동 계산
+    # 입력받은 총 예산(전체 일정·전체 인원)을 일수(days)로 나누어 일일 예산과 정확히 일치시킴
     total_budget = int(total_budget_input)
-    daily_budget = int(total_budget // max(1, days))
+    daily_budget = int(round(total_budget / max(1, days)))
     max_day_budget_pp = int(daily_budget // max(1, int(num_people)))
 
     excl_list = st.session_state.excluded_places.get(city, [])
@@ -907,25 +917,43 @@ if st.session_state.show_results and st.session_state.active_city:
                 kw_best = c_df_all[c_df_all["custom_kw"] == kw].sort_values(by="score", ascending=False).iloc[0].to_dict()
                 kw_best["simple_cat"] = classify_simple_cat(kw_best.get("cat", ""), kw_best.get("query_tag", ""), kw_best.get("name", ""))
                 kw_best["food_subcat"] = detect_food_subcategory(kw_best.get("name", ""), kw_best.get("cat", "")) if kw_best["simple_cat"] == "맛집" else ""
-                kw_best["slot_name"] = f"필수 ({kw})"
+                c_time = st.session_state.get("custom_target_time", "상관없음 (자동)")
+                time_label = f" · {c_time}" if c_time != "상관없음 (자동)" else ""
+                kw_best["slot_name"] = f"필수 ({kw}{time_label})"
                 kw_best["is_custom"] = True
                 kw_best["custom_kw"] = kw
                 kw_best_df = pd.DataFrame([kw_best])
                 for pk in all_plans.keys():
+                    # 이미 다른 날짜에 들어가 있더라도 사용자가 특정 날짜/시간대를 지정했으면 제거 후 재삽입
+                    c_td = st.session_state.get("custom_target_day")
+                    for d_idx in range(len(all_plans[pk])):
+                        ch = all_plans[pk][d_idx]
+                        if not ch.empty and kw_best["name"] in ch["name"].values:
+                            if (c_td is not None and d_idx != c_td) or c_time != "상관없음 (자동)":
+                                all_plans[pk][d_idx] = ch[ch["name"] != kw_best["name"]].reset_index(drop=True)
                     already_in = any(
                         (not ch.empty) and (kw_best["name"] in ch["name"].values)
                         for ch in all_plans[pk]
                     )
                     if not already_in:
-                        c_td = st.session_state.get("custom_target_day")
                         target_d = c_td if (c_td is not None and 0 <= c_td < days) else 0
                         cur_chunk = all_plans[pk][target_d]
                         if cur_chunk.empty:
                             all_plans[pk][target_d] = kw_best_df.copy()
                         else:
-                            merged = pd.concat([cur_chunk, kw_best_df], ignore_index=True)
-                            merged = optimize_tsp_2opt(merged)
-                            all_plans[pk][target_d] = merged
+                            if c_time == "아침":
+                                all_plans[pk][target_d] = pd.concat([kw_best_df, cur_chunk], ignore_index=True)
+                            elif c_time == "점심":
+                                mid = max(1, len(cur_chunk) // 3)
+                                all_plans[pk][target_d] = pd.concat([cur_chunk.iloc[:mid], kw_best_df, cur_chunk.iloc[mid:]], ignore_index=True)
+                            elif c_time == "저녁":
+                                mid = max(1, (len(cur_chunk) * 2) // 3)
+                                all_plans[pk][target_d] = pd.concat([cur_chunk.iloc[:mid], kw_best_df, cur_chunk.iloc[mid:]], ignore_index=True)
+                            elif c_time == "야간":
+                                all_plans[pk][target_d] = pd.concat([cur_chunk, kw_best_df], ignore_index=True)
+                            else:
+                                merged = pd.concat([cur_chunk, kw_best_df], ignore_index=True)
+                                all_plans[pk][target_d] = optimize_tsp_2opt(merged)
 
     # 선택한 날짜에 기념품샵 강제 삽입 후 2-opt 최단동선 재정렬
     sv_place = st.session_state.get("souvenir_place")
