@@ -519,6 +519,72 @@ def fetch_custom_keyword_places(city_name, keyword):
         })
     return results
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_recommended_hotels(city_name, tier_name, center_lat, center_lon, max_count=5):
+    """동선 중심 인근에서 선택한 숙소 등급에 맞는 추천 호텔 5곳 조회"""
+    api_key = get_api_key()
+    tier = HOTEL_TIERS.get(tier_name, {"query": "호텔"})
+    hotels = []
+    if api_key:
+        url = "https://places.googleapis.com/v1/places:searchText"
+        headers = {
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": api_key,
+            "X-Goog-FieldMask": (
+                "places.id,places.displayName,places.location,"
+                "places.rating,places.userRatingCount,places.formattedAddress"
+            ),
+        }
+        q = f"{city_name} {tier['query']}".strip()
+        payload = {
+            "textQuery": q,
+            "languageCode": "ko",
+            "maxResultCount": max_count,
+            "locationBias": {
+                "circle": {
+                    "center": {"latitude": float(center_lat), "longitude": float(center_lon)},
+                    "radius": 5000.0,
+                }
+            },
+        }
+        try:
+            res = requests.post(url, headers=headers, json=payload, timeout=15)
+            if res.ok:
+                for p in res.json().get("places", [])[:max_count]:
+                    loc = p.get("location", {})
+                    if "latitude" not in loc or "longitude" not in loc:
+                        continue
+                    hotels.append({
+                        "name": p.get("displayName", {}).get("text", f"{city_name} 추천 숙소"),
+                        "lat": float(loc["latitude"]),
+                        "lon": float(loc["longitude"]),
+                        "rating": float(p.get("rating", 0.0)),
+                        "review_count": int(p.get("userRatingCount", 0)),
+                        "address": p.get("formattedAddress", ""),
+                    })
+        except Exception:
+            pass
+
+    if not hotels:
+        hotels.append({
+            "name": f"{city_name} 중심 추천 {tier_name}",
+            "lat": float(center_lat),
+            "lon": float(center_lon),
+            "rating": 4.5,
+            "review_count": 0,
+            "address": f"{city_name} 도심 기준 위치",
+        })
+    return hotels
+
+def build_single_hotel_links(hotel_name, city, check_in, check_out, guests, rooms):
+    q_hotel = urllib.parse.quote(f"{hotel_name} {city}")
+    ci, co = check_in.strftime("%Y-%m-%d"), check_out.strftime("%Y-%m-%d")
+    return [
+        {"name": "아고다 예약 ↗", "url": f"https://www.agoda.com/ko-kr/search?textToSearch={q_hotel}&checkIn={ci}&checkOut={co}&adults={guests}&rooms={rooms}&cid={PARTNER_IDS['agoda_cid']}"},
+        {"name": "트립닷컴 예약 ↗", "url": f"https://kr.trip.com/hotels/list?keyword={q_hotel}&checkin={ci}&checkout={co}&adult={guests}&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"},
+        {"name": "구글 호텔 비교 ↗", "url": f"https://www.google.com/travel/hotels?q={q_hotel}"},
+    ]
+
 def fetch_and_save_city(city_name):
     api_key = get_api_key()
     if not api_key:
@@ -770,6 +836,17 @@ if st.session_state.show_results and st.session_state.active_city:
     visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.replace("일차 보기", "")) - 1]
     active_buckets = all_plans[plan_choice]
 
+    # 추천 호텔 5곳 조회 (동선 시작/끝 기준)
+    _non_empty = [c for c in active_buckets if not c.empty]
+    _center_lat = float(pd.concat(_non_empty, ignore_index=True)["lat"].mean()) if _non_empty else float(city_df["lat"].mean())
+    _center_lon = float(pd.concat(_non_empty, ignore_index=True)["lon"].mean()) if _non_empty else float(city_df["lon"].mean())
+    rec_hotels = fetch_recommended_hotels(city, hotel_tier, _center_lat, _center_lon, max_count=5) if nights > 0 else []
+
+    hotel_state_key = f"sel_hotel_{city}_{hotel_tier}"
+    if hotel_state_key not in st.session_state or st.session_state[hotel_state_key] >= len(rec_hotels):
+        st.session_state[hotel_state_key] = 0
+    selected_hotel = rec_hotels[st.session_state[hotel_state_key]] if rec_hotels else None
+
     day_summaries = []
     total_dist_km, total_move_min, move_cost_per_person, food_act_per_person = 0.0, 0, 0, 0
     for d, chunk in enumerate(active_buckets):
@@ -779,7 +856,15 @@ if st.session_state.show_results and st.session_state.active_city:
             food_act_per_person += d_food_pp
             for i in range(len(chunk)):
                 if i == 0:
-                    legs.append((0, "출발", 0))
+                    if selected_hotel is not None:
+                        dk_h = haversine_km(selected_hotel["lat"], selected_hotel["lon"], chunk.iloc[0]["lat"], chunk.iloc[0]["lon"])
+                        lm_h, lmode_h, lfare_h = estimate_leg(dk_h, transport_mode)
+                        d_dist += dk_h
+                        d_min += lm_h
+                        d_cost += lfare_h
+                        legs.append((lm_h, lmode_h, lfare_h))
+                    else:
+                        legs.append((0, "출발", 0))
                 else:
                     p1, p2 = chunk.iloc[i - 1], chunk.iloc[i]
                     dk = haversine_km(p1["lat"], p1["lon"], p2["lat"], p2["lon"])
@@ -788,6 +873,13 @@ if st.session_state.show_results and st.session_state.active_city:
                     d_min += lm
                     d_cost += lfare
                     legs.append((lm, lmode, lfare))
+            if selected_hotel is not None:
+                dk_end = haversine_km(chunk.iloc[-1]["lat"], chunk.iloc[-1]["lon"], selected_hotel["lat"], selected_hotel["lon"])
+                lm_end, lmode_end, lfare_end = estimate_leg(dk_end, transport_mode)
+                d_dist += dk_end
+                d_min += lm_end
+                d_cost += lfare_end
+                legs.append((lm_end, lmode_end, lfare_end))
         total_dist_km += d_dist
         total_move_min += d_min
         move_cost_per_person += d_cost
@@ -835,6 +927,28 @@ if st.session_state.show_results and st.session_state.active_city:
                 st.session_state.plan_choice = pk
                 st.rerun()
 
+    if selected_hotel is not None:
+        h_info_col, h_chg_col = st.columns([2, 1])
+        with h_info_col:
+            _rev_txt = f" · 리뷰 {selected_hotel['review_count']:,}개" if selected_hotel['review_count'] > 0 else ""
+            st.markdown(
+                f"<div style='background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:10px 14px;margin-top:6px;margin-bottom:6px;'>"
+                f"<span style='background:#0284c7;color:#fff;border-radius:50%;padding:2px 6px;font-size:11px;font-weight:700;margin-right:6px;'>숙</span>"
+                f"<b>동선 기준 숙소: {selected_hotel['name']}</b>"
+                f"<span style='color:#d97706;font-size:12.5px;'> &nbsp;⭐ {selected_hotel['rating']}{_rev_txt}</span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with h_chg_col:
+            with st.popover("🏨 호텔 변경 (5곳)", use_container_width=True):
+                st.caption("클릭하면 지도 동선과 예약 링크가 즉시 바뀝니다.")
+                for h_i, h_item in enumerate(rec_hotels):
+                    is_cur = (h_i == st.session_state[hotel_state_key])
+                    h_label = f"{'✅ ' if is_cur else ''}{h_i+1}. {h_item['name']} (⭐{h_item['rating']})"
+                    if st.button(h_label, key=f"chg_hotel_btn_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True):
+                        st.session_state[hotel_state_key] = h_i
+                        st.rerun()
+
     sample_df = pd.concat([c for c in active_buckets if not c.empty], ignore_index=True)
     m = folium.Map(location=[sample_df["lat"].mean(), sample_df["lon"].mean()], zoom_start=12, tiles="https://mt1.google.com/vt/lyrs=m&hl=ko&x={x}&y={y}&z={z}", attr="Google Maps")
 
@@ -851,7 +965,11 @@ if st.session_state.show_results and st.session_state.active_city:
         if d >= len(active_buckets) or active_buckets[d].empty:
             continue
         chunk = active_buckets[d]
-        folium.PolyLine(list(zip(chunk["lat"], chunk["lon"])), color=sel_color, weight=5, opacity=0.92, tooltip=f"{plan_choice} · Day {d+1}").add_to(m)
+        route_coords = list(zip(chunk["lat"], chunk["lon"]))
+        if selected_hotel is not None:
+            h_coord = (selected_hotel["lat"], selected_hotel["lon"])
+            route_coords = [h_coord] + route_coords + [h_coord]
+        folium.PolyLine(route_coords, color=sel_color, weight=5, opacity=0.92, tooltip=f"{plan_choice} · Day {d+1}").add_to(m)
         for idx, (_, row) in enumerate(chunk.iterrows(), 1):
             label = f"{idx}" if day_view != "전체 일차 보기" else f"D{d+1}-{idx}"
             w = 26 if day_view != "전체 일차 보기" else 38
@@ -859,6 +977,11 @@ if st.session_state.show_results and st.session_state.active_city:
             icon_html = f'<div style="background:{pin_col};color:white;border-radius:999px;width:{w}px;height:24px;text-align:center;line-height:24px;font-size:11px;font-weight:700;border:2px solid white;box-shadow:0 1px 4px rgba(0,0,0,.35);">{label}</div>'
             popup_html = f"<b>Day {d+1}-{idx}. {row['name']}</b><br>{row['simple_cat']} · {row['slot_name']}<br>⭐ {row['rating']} (리뷰 {int(row['review_count']):,})"
             folium.Marker(location=[row["lat"], row["lon"]], popup=popup_html, icon=folium.DivIcon(html=icon_html)).add_to(m)
+
+    if selected_hotel is not None:
+        h_icon_html = '<div style="background:#0284c7;color:white;border-radius:50%;width:30px;height:30px;text-align:center;line-height:28px;font-size:13px;font-weight:700;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,.4);">숙</div>'
+        h_popup = f"<b>🏨 숙소(출발/도착): {selected_hotel['name']}</b><br>⭐ {selected_hotel['rating']} (리뷰 {selected_hotel['review_count']:,})"
+        folium.Marker(location=[selected_hotel["lat"], selected_hotel["lon"]], popup=h_popup, icon=folium.DivIcon(html=h_icon_html)).add_to(m)
 
     st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[])
 
@@ -881,29 +1004,22 @@ if st.session_state.show_results and st.session_state.active_city:
                 with c_btn:
                     st.link_button("검색/예약 ↗", fl["url"], use_container_width=True)
 
-    if nights > 0:
+    if nights > 0 and rec_hotels:
         with st.container(border=True):
-            st.markdown(f"**🏨 [{city}] {hotel_tier} 숙소 예약 링크 ({hotel_move})**")
-            if "이동" in hotel_move:
-                for n_idx in range(nights):
-                    ci = start_date + datetime.timedelta(days=n_idx)
-                    co = ci + datetime.timedelta(days=1)
-                    area_hint = f" ({active_buckets[n_idx].iloc[-1]['name']} 인근)" if n_idx < len(active_buckets) and not active_buckets[n_idx].empty else ""
-                    st.markdown(f"**{n_idx+1}박차{area_hint}: {ci} ~ {co}**")
-                    for hl in build_hotel_links(city, ci, co, int(num_people), rooms_needed, hotel_tier)[:2]:
-                        c_txt, c_btn = st.columns([3, 1])
-                        with c_txt:
-                            st.markdown(f"{hl['name']}")
-                        with c_btn:
-                            st.link_button("최저가 ↗", hl["url"], use_container_width=True)
-            else:
-                for hl in build_hotel_links(city, start_date, end_date, int(num_people), rooms_needed, hotel_tier):
-                    c_txt, c_btn = st.columns([3, 1])
-                    with c_txt:
-                        st.markdown(f"**{hl['name']}**")
-                        st.markdown(f"<span style='color:#6b7280;font-size:13px;'>{hl['desc']}</span>", unsafe_allow_html=True)
-                    with c_btn:
-                        st.link_button("최저가 보기 ↗", hl["url"], use_container_width=True)
+            st.markdown(f"**🏨 [{city}] 추천 숙소 TOP {len(rec_hotels)} (선택 시 동선 반영 & 바로 예약)**")
+            for h_i, h_item in enumerate(rec_hotels):
+                is_cur = (h_i == st.session_state[hotel_state_key])
+                hc1, hc2, hc3 = st.columns([3, 1, 1])
+                with hc1:
+                    badge_cur = " `선택됨`" if is_cur else ""
+                    st.markdown(f"**{h_i+1}. {h_item['name']}**{badge_cur} &nbsp; ⭐ {h_item['rating']} ({h_item['review_count']:,})")
+                with hc2:
+                    if st.button("동선 적용" if not is_cur else "적용 중", key=f"list_hotel_sel_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True, disabled=is_cur):
+                        st.session_state[hotel_state_key] = h_i
+                        st.rerun()
+                with hc3:
+                    h_links = build_single_hotel_links(h_item["name"], city, start_date, end_date, int(num_people), rooms_needed)
+                    st.link_button("예약 ↗", h_links[0]["url"], use_container_width=True)
 
     st.subheader("🗓️ 날짜별 상세 코스 (대표 메뉴 · 3~4줄 설명 · 예상 비용)")
     for d in visible_days:
@@ -915,20 +1031,27 @@ if st.session_state.show_results and st.session_state.active_city:
         ds = day_summaries[d]
 
         with st.expander(f"● {d+1}일차 · {cur_date.month}/{cur_date.day} ({weekday_kr}) {city} 코스  ·  {len(chunk)}곳", expanded=True):
-            if nights > 0:
-                hotel_label = f"{hotel_tier} (체크인 이동)" if "이동" in hotel_move and d > 0 else hotel_tier
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{hotel_label}</b> <span style='color:#6b7280;font-size:12px;'>({slots[0]})</span></div></div>", unsafe_allow_html=True)
-
+            h_display = selected_hotel["name"] if selected_hotel is not None else hotel_tier
             gmap_pts = []
+            if nights > 0:
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display}</b> <span style='color:#6b7280;font-size:12px;'>(출발 숙소 · {slots[0]})</span></div></div>", unsafe_allow_html=True)
+                if selected_hotel is not None:
+                    gmap_pts.append(urllib.parse.quote(f"{h_display} {city}"))
+
             for i, (_, row) in enumerate(chunk.iterrows()):
                 lm, lmode, _ = ds["legs"][i]
-                move_txt = f"이전 장소에서 {lmode} 약 {lm}분" if i > 0 else "첫 일정 출발"
+                move_txt = f"숙소에서 {lmode} 약 {lm}분" if (i == 0 and selected_hotel is not None) else (f"이전 장소에서 {lmode} 약 {lm}분" if i > 0 else "첫 일정 출발")
                 st.markdown(f"<div class='route-row'><div class='route-dot' style='background:{sel_color};'>{i+1}</div><div><b>{row['name']}</b> <span style='color:#6b7280;font-size:12px;'>· {row['slot_name']} · {move_txt}</span></div></div>", unsafe_allow_html=True)
                 gmap_pts.append(urllib.parse.quote(f"{row['name']} {city}"))
 
             if nights > 0:
-                end_label = f"{d+1}일차 새 숙소 체크인" if "이동" in hotel_move and d < days - 1 else f"{hotel_tier} 복귀"
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{end_label}</b> <span style='color:#6b7280;font-size:12px;'>(오늘 숙소)</span></div></div>", unsafe_allow_html=True)
+                end_move = ""
+                if selected_hotel is not None and len(ds["legs"]) > len(chunk):
+                    lm_e, lmode_e, _ = ds["legs"][-1]
+                    end_move = f" · {lmode_e} 약 {lm_e}분"
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display} 복귀</b> <span style='color:#6b7280;font-size:12px;'>(오늘 숙소{end_move})</span></div></div>", unsafe_allow_html=True)
+                if selected_hotel is not None:
+                    gmap_pts.append(urllib.parse.quote(f"{h_display} {city}"))
 
             st.caption(f"{transport_mode} 기준 약 **{ds['dist']:.1f}km · {ds['min']}분** (2-opt 최단동선 최적화 적용)")
             if gmap_pts:
