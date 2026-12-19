@@ -749,7 +749,14 @@ if st.session_state.show_results and st.session_state.active_city:
     st.markdown("---")
     st.subheader(f"📊 {city} 최적화 루트 비교 ({group_type} {int(num_people)}명 · {intensity} · {hotel_move})")
 
-    plan_choice = st.radio("🗺️ 지도에서 강조할 동선 안 선택 (선택안은 굵은 실선, 나머지는 연한 점선)", list(PLAN_STYLES.keys()), horizontal=True)
+    if "plan_choice" not in st.session_state or st.session_state.plan_choice not in PLAN_STYLES:
+        st.session_state.plan_choice = list(PLAN_STYLES.keys())[0]
+    plan_choice = st.radio(
+        "🗺️ 지도에서 강조할 동선 안 선택 (선택안은 굵은 실선, 나머지는 연한 점선)",
+        list(PLAN_STYLES.keys()),
+        horizontal=True,
+        key="plan_choice",
+    )
     st.caption(f"현재 선택: **{plan_choice}** — {PLAN_STYLES[plan_choice]['desc']}")
 
     day_view = st.radio("📅 일차 필터", ["전체 일차 보기"] + [f"{d+1}일차 보기" for d in range(days)], horizontal=True)
@@ -795,13 +802,20 @@ if st.session_state.show_results and st.session_state.active_city:
     m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
     m4.metric("총 이동시간", f"{total_move_min}분")
 
-    legend_items = []
-    for pk, meta in PLAN_STYLES.items():
-        if pk == plan_choice:
-            legend_items.append(f"<span><b style='color:{meta['color']};'>━━</b> <b>{pk} (선택)</b></span>")
-        else:
-            legend_items.append(f"<span style='opacity:0.55;'><b style='color:{meta['color']};'>- - -</b> {pk}</span>")
-    st.markdown(f"<div class='legend-box'>{''.join(legend_items)}</div>", unsafe_allow_html=True)
+    st.markdown("<div style='font-size:12.5px;color:#6b7280;margin-bottom:4px;'>👇 지도 위에서 1안 · 2안 · 3안을 바로 클릭해 전환할 수 있습니다</div>", unsafe_allow_html=True)
+    p_cols = st.columns(len(PLAN_STYLES))
+    for col_ui, (pk, meta) in zip(p_cols, PLAN_STYLES.items()):
+        is_sel = (pk == plan_choice)
+        btn_label = f"━━ {pk}" if is_sel else f"- - {pk}"
+        with col_ui:
+            if st.button(
+                btn_label,
+                key=f"map_plan_btn_{pk}",
+                type="primary" if is_sel else "secondary",
+                use_container_width=True,
+            ):
+                st.session_state.plan_choice = pk
+                st.rerun()
 
     sample_df = pd.concat([c for c in active_buckets if not c.empty], ignore_index=True)
     m = folium.Map(location=[sample_df["lat"].mean(), sample_df["lon"].mean()], zoom_start=12, tiles="https://mt1.google.com/vt/lyrs=m&hl=ko&x={x}&y={y}&z={z}", attr="Google Maps")
@@ -831,16 +845,13 @@ if st.session_state.show_results and st.session_state.active_city:
 
     st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[])
 
-    with st.expander(f"💰 전체 예상 경비 상세 (숙박·항공 포함 총액: {grand_total:,}원)", expanded=False):
+    with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공 제외 총액: {local_total:,}원)", expanded=False):
         cost_rows = [
-            {"항목": "식비 · 카페 · 입장료 (목표가 포함)", "1인 기준": f"{food_act_per_person:,}원", "수량": f"{int(num_people)}명", "합계": f"{total_food_act:,}원"},
-            {"항목": f"현지 교통 (목표가 포함)", "1인 기준": f"{move_cost_per_person:,}원", "수량": "차량 1대" if transport_mode == "자차/렌트" else f"{int(num_people)}명", "합계": f"{total_move_cost:,}원"},
+            {"항목": "식비 · 카페 · 입장료", "1인 기준": f"{food_act_per_person:,}원", "수량": f"{int(num_people)}명", "합계": f"{total_food_act:,}원"},
+            {"항목": "현지 교통", "1인 기준": f"{move_cost_per_person:,}원", "수량": "차량 1대" if transport_mode == "자차/렌트" else f"{int(num_people)}명", "합계": f"{total_move_cost:,}원"},
         ]
-        if nights > 0:
-            cost_rows.append({"항목": f"숙박 ({hotel_tier}, 목표가 제외)", "1인 기준": f"{int(total_hotel_cost/num_people):,}원", "수량": f"{nights}박 · {rooms_needed}실", "합계": f"{total_hotel_cost:,}원"})
-        if is_flight:
-            cost_rows.append({"항목": f"항공 ({origin_city}→{dest_city}, {cabin_class}, 목표가 제외)", "1인 기준": f"{est_flight_pp:,}원", "수량": f"{int(num_people)}명", "합계": f"{total_flight_cost:,}원"})
         st.dataframe(pd.DataFrame(cost_rows), use_container_width=True, hide_index=True)
+        st.caption("※ 숙박비와 항공권 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
 
     if is_flight:
         with st.container(border=True):
