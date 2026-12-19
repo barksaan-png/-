@@ -668,6 +668,8 @@ if "souvenir_place" not in st.session_state:
     st.session_state.souvenir_place = None
 if "souvenir_target_day" not in st.session_state:
     st.session_state.souvenir_target_day = None
+if "custom_target_day" not in st.session_state:
+    st.session_state.custom_target_day = None
 if "excluded_places" not in st.session_state:
     st.session_state.excluded_places = {}
 if "edit_course_mode" not in st.session_state:
@@ -729,18 +731,18 @@ with st.container(border=True):
     with h2:
         hotel_move = st.selectbox("🔄 숙소 이동 옵션", ["고정 숙소 (연박)", "일차별 숙소 이동 (동선 최적화)"])
     with h3:
-        daily_budget = st.number_input(
-            "💰 일일 예산 (원 · 1일 기준, 숙박/항공 제외)",
+        total_budget_input = st.number_input(
+            "💰 총 예산 (원 · 전체 일정, 숙박/항공 제외)",
             min_value=50000,
-            max_value=10000000,
-            value=300000,
+            max_value=50000000,
+            value=900000,
             step=50000,
-            help="하루 전체 인원 기준(식비·카페·입장료·교통비) 예산입니다. 이 금액을 넘지 않도록 동선을 구성합니다.",
+            help="전체 일정·전체 인원 기준(식비·카페·입장료·교통비) 총 예산입니다. 일수(days)로 나누어 하루 예산을 넘지 않도록 동선을 구성합니다.",
         )
 
     st.divider()
     st.subheader("3️⃣ 필수 테마 · 취향 옵션 (동선 반영)")
-    t1, t2 = st.columns([2, 1])
+    t1, t2, t3 = st.columns([2, 1, 1.2])
     with t1:
         custom_kw_input = st.text_input(
             "🎯 꼭 가고 싶은 키워드 (쉼표로 구분, 예: 치이카와, 라멘, 지브리, 빈티지샵)",
@@ -748,8 +750,15 @@ with st.container(border=True):
             placeholder="예: 치이카와, 라멘",
         )
     with t2:
+        custom_day_options = ["자동 배치"] + [f"{d+1}일차" for d in range(days)]
+        custom_day_choice = st.selectbox(
+            "📅 키워드 방문 날짜",
+            custom_day_options,
+            help="특정 날짜에 꼭 가고 싶다면 일차를 선택하세요. '자동 배치'를 고르면 최적 동선 날짜에 들어갑니다.",
+        )
+    with t3:
         allow_repeat_input = st.text_input(
-            "🍜 여러 날 중복 허용 음식 (예: 라멘)",
+            "🍜 중복 허용 음식 (예: 라멘)",
             value="",
             placeholder="예: 라멘, 초밥",
         )
@@ -813,6 +822,10 @@ with st.container(border=True):
 
             st.session_state.souvenir_place = souvenir_place
             st.session_state.souvenir_target_day = souvenir_target_day
+            if custom_day_choice == "자동 배치":
+                st.session_state.custom_target_day = None
+            else:
+                st.session_state.custom_target_day = max(0, min(days - 1, int(custom_day_choice.replace("일차", "")) - 1))
             st.session_state.custom_places = custom_found
             st.session_state.allow_repeat_kws = [k.strip() for k in allow_repeat_input.split(",") if k.strip()]
             st.session_state.active_city = dest_city
@@ -870,9 +883,10 @@ if st.session_state.show_results and st.session_state.active_city:
     visit_slots = [s for s in slots if "호텔" not in s]
     allow_repeat_kws = st.session_state.get("allow_repeat_kws", [])
 
-    # 1일 예산(전체 인원 기준) -> 1인당 하루 최대 현지 예산
+    # 입력받은 총 예산(전체 일정·전체 인원) -> 1일 예산 및 1인당 하루 최대 현지 예산 자동 계산
+    total_budget = int(total_budget_input)
+    daily_budget = int(total_budget // max(1, days))
     max_day_budget_pp = int(daily_budget // max(1, int(num_people)))
-    total_budget = int(daily_budget) * days
 
     excl_list = st.session_state.excluded_places.get(city, [])
     filtered_city_df = city_df[~city_df["name"].isin(excl_list)].copy() if excl_list else city_df.copy()
@@ -903,7 +917,8 @@ if st.session_state.show_results and st.session_state.active_city:
                         for ch in all_plans[pk]
                     )
                     if not already_in:
-                        target_d = 0
+                        c_td = st.session_state.get("custom_target_day")
+                        target_d = c_td if (c_td is not None and 0 <= c_td < days) else 0
                         cur_chunk = all_plans[pk][target_d]
                         if cur_chunk.empty:
                             all_plans[pk][target_d] = kw_best_df.copy()
