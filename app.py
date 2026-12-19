@@ -668,6 +668,10 @@ if "souvenir_place" not in st.session_state:
     st.session_state.souvenir_place = None
 if "souvenir_target_day" not in st.session_state:
     st.session_state.souvenir_target_day = None
+if "excluded_places" not in st.session_state:
+    st.session_state.excluded_places = {}
+if "edit_course_mode" not in st.session_state:
+    st.session_state.edit_course_mode = False
 
 st.title("✈️ AI 여행 동선 & 예산 플래너")
 st.caption("최단거리 2-opt 최적화 **1안/2안/3안 비교 지도** · **동일 메뉴 중복 제거** · **필수 테마(치이카와·라멘 투어 등) 검색 반영**")
@@ -812,6 +816,8 @@ with st.container(border=True):
             st.session_state.custom_places = custom_found
             st.session_state.allow_repeat_kws = [k.strip() for k in allow_repeat_input.split(",") if k.strip()]
             st.session_state.active_city = dest_city
+            st.session_state.excluded_places[dest_city] = []
+            st.session_state.edit_course_mode = False
             st.session_state.show_results = True
             st.rerun()
 
@@ -868,9 +874,14 @@ if st.session_state.show_results and st.session_state.active_city:
     max_day_budget_pp = int(daily_budget // max(1, int(num_people)))
     total_budget = int(daily_budget) * days
 
+    excl_list = st.session_state.excluded_places.get(city, [])
+    filtered_city_df = city_df[~city_df["name"].isin(excl_list)].copy() if excl_list else city_df.copy()
+    if filtered_city_df.empty:
+        filtered_city_df = city_df.copy()
+
     all_plans = {}
     for pk in PLAN_STYLES.keys():
-        all_plans[pk] = build_plan_trip(city_df, days, visit_slots, pk, allow_repeat_kws, max_day_budget_pp=max_day_budget_pp)
+        all_plans[pk] = build_plan_trip(filtered_city_df, days, visit_slots, pk, allow_repeat_kws, max_day_budget_pp=max_day_budget_pp)
 
     # 필수 키워드(예: 치이카와 등)가 1안·2안·3안 모두에 최소 1곳씩 반드시 포함되도록 보장
     if st.session_state.get("custom_places"):
@@ -1001,8 +1012,8 @@ if st.session_state.show_results and st.session_state.active_city:
     # 선택된 일차(전체 또는 N일차)에 맞춘 예산 · 이동거리 · 이동시간 표시
     m1, m2, m3, m4 = st.columns(4)
     if day_view == "전체 일차 보기":
-        m1.metric("일일 예산 (숙박·항공 제외)", f"{int(daily_budget):,}원", delta=f"{days}일 합계 {total_budget:,}원")
-        m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공 제외)", f"{local_total:,}원", delta=f"목표 대비 {total_budget - local_total:+,}원")
+        m1.metric("총 예산 (숙박·항공 제외)", f"{int(total_budget):,}원")
+        m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공 제외)", f"{local_total:,}원")
         m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
         m4.metric("총 이동시간", f"{total_move_min}분")
     else:
@@ -1138,7 +1149,50 @@ if st.session_state.show_results and st.session_state.active_city:
                     h_links = build_single_hotel_links(h_item["name"], city, start_date, end_date, int(num_people), rooms_needed)
                     st.link_button("예약 ↗", h_links[0]["url"], use_container_width=True)
 
-    st.subheader("🗓️ 날짜별 상세 코스 (대표 메뉴 · 3~4줄 설명 · 예상 비용)")
+    ch_left, ch_right = st.columns([4, 1])
+    with ch_left:
+        st.subheader("🗓️ 날짜별 상세 코스 (대표 메뉴 · 3~4줄 설명 · 예상 비용)")
+    with ch_right:
+        st.write("")
+        edit_label = "✅ 수정 완료" if st.session_state.edit_course_mode else "✏️ 수정"
+        if st.button(edit_label, key="toggle_edit_course", type="primary" if st.session_state.edit_course_mode else "secondary", use_container_width=True):
+            st.session_state.edit_course_mode = not st.session_state.edit_course_mode
+            st.rerun()
+
+    if excl_list:
+        ex_c1, ex_c2 = st.columns([4, 1])
+        with ex_c1:
+            st.caption(f"🚫 제외된 장소 ({len(excl_list)}곳): {', '.join(excl_list)}")
+        with ex_c2:
+            if st.button("↩️ 제외 초기화", key="reset_excluded_btn", use_container_width=True):
+                st.session_state.excluded_places[city] = []
+                st.rerun()
+
+    if st.session_state.edit_course_mode:
+        with st.container(border=True):
+            st.markdown("**제외할 장소를 체크한 뒤 아래 버튼을 누르면 대체 위치로 동선을 다시 짭니다.**")
+            to_exclude_now = []
+            for d_ed in visible_days:
+                if d_ed < len(active_buckets) and not active_buckets[d_ed].empty:
+                    st.markdown(f"**{d_ed+1}일차**")
+                    for idx_ed, (_, r_ed) in enumerate(active_buckets[d_ed].iterrows(), 1):
+                        chk = st.checkbox(
+                            f"{idx_ed}. {r_ed['name']} ({r_ed['simple_cat']} · {r_ed['slot_name']})",
+                            key=f"excl_chk_{city}_{plan_choice}_{d_ed}_{r_ed['name']}",
+                        )
+                        if chk:
+                            to_exclude_now.append(r_ed["name"])
+            if st.button("🔄 제외하고 동선 다시 짜기", key="apply_exclude_rebuild", type="primary", use_container_width=True):
+                if to_exclude_now:
+                    cur_excl = list(st.session_state.excluded_places.get(city, []))
+                    for nm in to_exclude_now:
+                        if nm not in cur_excl:
+                            cur_excl.append(nm)
+                    st.session_state.excluded_places[city] = cur_excl
+                    st.session_state.edit_course_mode = False
+                    st.rerun()
+                else:
+                    st.warning("제외할 장소를 하나 이상 체크해 주세요.")
     for d in visible_days:
         if d >= len(active_buckets) or active_buckets[d].empty:
             continue
