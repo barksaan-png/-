@@ -319,7 +319,7 @@ def make_rich_description(row, city):
 
     return "<br>".join(lines[:4])
 
-def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subcats, allow_repeat_keywords, optimize_mode="distance"):
+def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subcats, allow_repeat_keywords, optimize_mode="distance", max_day_budget_pp=None):
     """
     - 점심/저녁 슬롯에는 반드시 맛집(또는 상점가/시장) 우선 배정
     - 동일 음식 서브카테고리(예: 규카츠 먹었으면 다른 날 규카츠 제외) 자동 중복 차단
@@ -342,12 +342,20 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
             return True
         return (subcat_val not in used_food_subcats) and (subcat_val not in local_food_subcats)
 
-    def pick_one(candidates, anchor=None, check_food_dup=False):
+    spent_pp = [0]
+
+    def pick_one(candidates, anchor=None, check_food_dup=False, allow_over_budget=False):
         c = candidates[~candidates["name"].isin(local_used)]
         if check_food_dup and not c.empty:
             filtered = c[c.apply(lambda r: is_food_allowed(str(r.get("food_subcat", "")), r["name"]), axis=1)]
             if not filtered.empty:
                 c = filtered
+        if max_day_budget_pp is not None and not allow_over_budget and not c.empty:
+            remain = max_day_budget_pp - spent_pp[0]
+            within = c[c["cost"] <= remain]
+            if within.empty:
+                return None
+            c = within
         if c.empty:
             return None
         if optimize_mode == "distance" and anchor is not None:
@@ -362,6 +370,7 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
                 c = c.sort_values(by="score", ascending=False)
         row = c.iloc[0].copy()
         local_used.add(row["name"])
+        spent_pp[0] += int(row["cost"])
         if row["simple_cat"] == "맛집":
             sc = str(row.get("food_subcat", ""))
             if sc and sc != "기타 음식":
@@ -379,7 +388,7 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
 
     slot_list = list(visit_slots)
     if not custom_avail.empty and len(slot_list) > 0:
-        cr = pick_one(custom_avail, anchor, check_food_dup=False)
+        cr = pick_one(custom_avail, anchor, check_food_dup=False, allow_over_budget=True)
         if cr is not None:
             picked_rows.append(cr)
             anchor = (cr["lat"], cr["lon"])
@@ -416,7 +425,7 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
     used_food_subcats.update(local_food_subcats)
     return day_df
 
-def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords):
+def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords, max_day_budget_pp=None):
     used = set()
     used_food_subcats = set()
     buckets = []
@@ -437,7 +446,7 @@ def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords)
             sub = pd.concat([base_df.iloc[1:], base_df.iloc[:1]], ignore_index=True)
         else:
             sub = base_df
-        day_df = build_day_with_strict_slots(sub, visit_slots, used, used_food_subcats, allow_repeat_keywords, optimize_mode=opt_mode)
+        day_df = build_day_with_strict_slots(sub, visit_slots, used, used_food_subcats, allow_repeat_keywords, optimize_mode=opt_mode, max_day_budget_pp=max_day_budget_pp)
         buckets.append(day_df)
     return buckets
 
@@ -641,13 +650,13 @@ with st.container(border=True):
     with h2:
         hotel_move = st.selectbox("🔄 숙소 이동 옵션", ["고정 숙소 (연박)", "일차별 숙소 이동 (동선 최적화)"])
     with h3:
-        total_budget = st.number_input(
-            "💰 목표가 (원 · 숙박/항공 제외)",
+        daily_budget = st.number_input(
+            "💰 일일 예산 (원 · 1일 기준, 숙박/항공 제외)",
             min_value=50000,
-            max_value=30000000,
-            value=max(200000, 150000 * int(num_people) * days),
+            max_value=10000000,
+            value=300000,
             step=50000,
-            help="현지 식비·카페·입장료·교통비만 비교하는 목표 예산입니다 (숙박·항공 제외).",
+            help="하루 전체 인원 기준(식비·카페·입장료·교통비) 예산입니다. 이 금액을 넘지 않도록 동선을 구성합니다.",
         )
 
     st.divider()
@@ -742,9 +751,13 @@ if st.session_state.show_results and st.session_state.active_city:
     visit_slots = [s for s in slots if "호텔" not in s]
     allow_repeat_kws = st.session_state.get("allow_repeat_kws", [])
 
+    # 1일 예산(전체 인원 기준) -> 1인당 하루 최대 현지 예산
+    max_day_budget_pp = int(daily_budget // max(1, int(num_people)))
+    total_budget = int(daily_budget) * days
+
     all_plans = {}
     for pk in PLAN_STYLES.keys():
-        all_plans[pk] = build_plan_trip(city_df, days, visit_slots, pk, allow_repeat_kws)
+        all_plans[pk] = build_plan_trip(city_df, days, visit_slots, pk, allow_repeat_kws, max_day_budget_pp=max_day_budget_pp)
 
     st.markdown("---")
     st.subheader(f"📊 {city} 최적화 루트 비교 ({group_type} {int(num_people)}명 · {intensity} · {hotel_move})")
@@ -797,7 +810,7 @@ if st.session_state.show_results and st.session_state.active_city:
 
     # 숙박·항공 제외 목표가 기준으로 delta 비교!
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("1인 현지 경비 (숙박·항공 제외)", f"{local_per_person:,}원")
+    m1.metric("일일 예산 (숙박·항공 제외)", f"{int(daily_budget):,}원", delta=f"{days}일 합계 {total_budget:,}원")
     m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공 제외)", f"{local_total:,}원", delta=f"목표 대비 {total_budget - local_total:+,}원")
     m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
     m4.metric("총 이동시간", f"{total_move_min}분")
