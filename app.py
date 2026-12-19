@@ -767,6 +767,7 @@ if st.session_state.show_results and st.session_state.active_city:
     plan_choice = st.session_state.plan_choice
 
     day_view = st.radio("📅 일차 필터 (예산 · 이동거리 · 이동시간 연동)", ["전체 일차 보기"] + [f"{d+1}일차 보기" for d in range(days)], horizontal=True)
+    visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.replace("일차 보기", "")) - 1]
     active_buckets = all_plans[plan_choice]
 
     day_summaries = []
