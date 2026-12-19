@@ -764,23 +764,18 @@ if st.session_state.show_results and st.session_state.active_city:
 
     if "plan_choice" not in st.session_state or st.session_state.plan_choice not in PLAN_STYLES:
         st.session_state.plan_choice = list(PLAN_STYLES.keys())[0]
-    plan_choice = st.radio(
-        "🗺️ 지도에서 강조할 동선 안 선택 (선택안은 굵은 실선, 나머지는 연한 점선)",
-        list(PLAN_STYLES.keys()),
-        horizontal=True,
-        key="plan_choice",
-    )
-    st.caption(f"현재 선택: **{plan_choice}** — {PLAN_STYLES[plan_choice]['desc']}")
+    plan_choice = st.session_state.plan_choice
 
-    day_view = st.radio("📅 일차 필터", ["전체 일차 보기"] + [f"{d+1}일차 보기" for d in range(days)], horizontal=True)
+    day_view = st.radio("📅 일차 필터 (예산 · 이동거리 · 이동시간 연동)", ["전체 일차 보기"] + [f"{d+1}일차 보기" for d in range(days)], horizontal=True)
     active_buckets = all_plans[plan_choice]
 
     day_summaries = []
     total_dist_km, total_move_min, move_cost_per_person, food_act_per_person = 0.0, 0, 0, 0
     for d, chunk in enumerate(active_buckets):
-        d_dist, d_min, d_cost, legs = 0.0, 0, 0, []
+        d_dist, d_min, d_cost, d_food_pp, legs = 0.0, 0, 0, 0, []
         if not chunk.empty:
-            food_act_per_person += int(chunk["cost"].sum())
+            d_food_pp = int(chunk["cost"].sum())
+            food_act_per_person += d_food_pp
             for i in range(len(chunk)):
                 if i == 0:
                     legs.append((0, "출발", 0))
@@ -795,7 +790,8 @@ if st.session_state.show_results and st.session_state.active_city:
         total_dist_km += d_dist
         total_move_min += d_min
         move_cost_per_person += d_cost
-        day_summaries.append({"dist": d_dist, "min": d_min, "legs": legs})
+        d_local_total = d_food_pp * int(num_people) + (d_cost * int(num_people) if transport_mode != "자차/렌트" else d_cost)
+        day_summaries.append({"dist": d_dist, "min": d_min, "legs": legs, "food_pp": d_food_pp, "move_pp": d_cost, "local_total": d_local_total})
 
     rooms_needed = max(1, math.ceil(int(num_people) / 2))
     hotel_per_night = HOTEL_TIERS[hotel_tier]["avg"]
@@ -808,14 +804,22 @@ if st.session_state.show_results and st.session_state.active_city:
     local_per_person = int(round(local_total / max(1, int(num_people))))
     grand_total = local_total + total_hotel_cost + total_flight_cost
 
-    # 숙박·항공 제외 목표가 기준으로 delta 비교!
+    # 선택된 일차(전체 또는 N일차)에 맞춘 예산 · 이동거리 · 이동시간 표시
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("일일 예산 (숙박·항공 제외)", f"{int(daily_budget):,}원", delta=f"{days}일 합계 {total_budget:,}원")
-    m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공 제외)", f"{local_total:,}원", delta=f"목표 대비 {total_budget - local_total:+,}원")
-    m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
-    m4.metric("총 이동시간", f"{total_move_min}분")
+    if day_view == "전체 일차 보기":
+        m1.metric("일일 예산 (숙박·항공 제외)", f"{int(daily_budget):,}원", delta=f"{days}일 합계 {total_budget:,}원")
+        m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공 제외)", f"{local_total:,}원", delta=f"목표 대비 {total_budget - local_total:+,}원")
+        m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
+        m4.metric("총 이동시간", f"{total_move_min}분")
+    else:
+        sel_d = visible_days[0]
+        ds_sel = day_summaries[sel_d]
+        m1.metric(f"{sel_d+1}일차 목표 예산", f"{int(daily_budget):,}원", delta="숙박·항공 제외")
+        m2.metric(f"{sel_d+1}일차 현지 합산 ({int(num_people)}명)", f"{ds_sel['local_total']:,}원", delta=f"일일 예산 대비 {int(daily_budget) - ds_sel['local_total']:+,}원")
+        m3.metric(f"{sel_d+1}일차 이동거리", f"{ds_sel['dist']:.1f}km")
+        m4.metric(f"{sel_d+1}일차 이동시간", f"{ds_sel['min']}분")
 
-    st.markdown("<div style='font-size:12.5px;color:#6b7280;margin-bottom:4px;'>👇 지도 위에서 1안 · 2안 · 3안을 바로 클릭해 전환할 수 있습니다</div>", unsafe_allow_html=True)
+    st.markdown(f"<div style='font-size:12.5px;color:#6b7280;margin-bottom:4px;'>👇 지도 위에서 <b>1안 · 2안 · 3안</b>을 클릭해 전환하세요 &nbsp;|&nbsp; 현재: <b>{plan_choice}</b> ({PLAN_STYLES[plan_choice]['desc']})</div>", unsafe_allow_html=True)
     p_cols = st.columns(len(PLAN_STYLES))
     for col_ui, (pk, meta) in zip(p_cols, PLAN_STYLES.items()):
         is_sel = (pk == plan_choice)
@@ -832,7 +836,6 @@ if st.session_state.show_results and st.session_state.active_city:
 
     sample_df = pd.concat([c for c in active_buckets if not c.empty], ignore_index=True)
     m = folium.Map(location=[sample_df["lat"].mean(), sample_df["lon"].mean()], zoom_start=12, tiles="https://mt1.google.com/vt/lyrs=m&hl=ko&x={x}&y={y}&z={z}", attr="Google Maps")
-    visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.replace("일차 보기", "")) - 1]
 
     for pk, buckets in all_plans.items():
         if pk == plan_choice:
