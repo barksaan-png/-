@@ -734,12 +734,12 @@ with st.container(border=True):
         hotel_move = st.selectbox("🔄 숙소 이동 옵션", ["고정 숙소 (연박)", "일차별 숙소 이동 (동선 최적화)"])
     with h3:
         total_budget_input = st.number_input(
-            "💰 총 예산 (원 · 전체 일정, 숙박/항공 제외)",
+            "💰 총 예산 (원 · 전체 일정, 숙박/항공/기념품 제외)",
             min_value=50000,
             max_value=50000000,
-            value=900000,
+            value=300000,
             step=50000,
-            help="전체 일정·전체 인원 기준(식비·카페·입장료·교통비) 총 예산입니다. 일수(days)로 나누어 하루 예산을 넘지 않도록 동선을 구성합니다.",
+            help="전체 일정·전체 인원 기준(식비·카페·입장료·교통비) 총 예산입니다. 숙박·항공·기념품 비용은 제외됩니다.",
         )
 
     st.divider()
@@ -1007,7 +1007,8 @@ if st.session_state.show_results and st.session_state.active_city:
     for d, chunk in enumerate(active_buckets):
         d_dist, d_min, d_cost, d_food_pp, legs = 0.0, 0, 0, 0, []
         if not chunk.empty:
-            d_food_pp = int(chunk["cost"].sum())
+            _non_sv = chunk[chunk.get("custom_kw", "") != "기념품샵"] if "custom_kw" in chunk.columns else chunk
+            d_food_pp = int(_non_sv["cost"].sum()) if not _non_sv.empty else 0
             food_act_per_person += d_food_pp
             for i in range(len(chunk)):
                 if i == 0:
@@ -1048,21 +1049,21 @@ if st.session_state.show_results and st.session_state.active_city:
     total_flight_cost = est_flight_pp * int(num_people)
     total_food_act = food_act_per_person * int(num_people)
     total_move_cost = (move_cost_per_person * int(num_people)) if transport_mode != "자차/렌트" else move_cost_per_person
-    local_total = total_food_act + total_move_cost  # 숙박·항공 제외 현지 총경비
+    local_total = total_food_act + total_move_cost  # 숙박·항공·기념품 제외 현지 총경비
     local_per_person = int(round(local_total / max(1, int(num_people))))
     grand_total = local_total + total_hotel_cost + total_flight_cost
 
     # 선택된 일차(전체 또는 N일차)에 맞춘 예산 · 이동거리 · 이동시간 표시
     m1, m2, m3, m4 = st.columns(4)
     if day_view == "전체 일차 보기":
-        m1.metric("총 예산 (숙박·항공 제외)", f"{int(total_budget):,}원")
-        m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공 제외)", f"{local_total:,}원")
+        m1.metric("총 예산 (숙박·항공·기념품 제외)", f"{int(total_budget):,}원")
+        m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공/기념품 제외)", f"{local_total:,}원")
         m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
         m4.metric("총 이동시간", f"{total_move_min}분")
     else:
         sel_d = visible_days[0]
         ds_sel = day_summaries[sel_d]
-        m1.metric(f"{sel_d+1}일차 목표 예산", f"{int(daily_budget):,}원", delta="숙박·항공 제외")
+        m1.metric(f"{sel_d+1}일차 목표 예산", f"{int(daily_budget):,}원", delta="숙박·항공·기념품 제외")
         m2.metric(f"{sel_d+1}일차 현지 합산 ({int(num_people)}명)", f"{ds_sel['local_total']:,}원", delta=f"일일 예산 대비 {int(daily_budget) - ds_sel['local_total']:+,}원")
         m3.metric(f"{sel_d+1}일차 이동거리", f"{ds_sel['dist']:.1f}km")
         m4.metric(f"{sel_d+1}일차 이동시간", f"{ds_sel['min']}분")
@@ -1156,13 +1157,13 @@ if st.session_state.show_results and st.session_state.active_city:
 
     st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[])
 
-    with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공 제외 총액: {local_total:,}원)", expanded=False):
+    with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공·기념품 제외 총액: {local_total:,}원)", expanded=False):
         cost_rows = [
             {"항목": "식비 · 카페 · 입장료", "1인 기준": f"{food_act_per_person:,}원", "수량": f"{int(num_people)}명", "합계": f"{total_food_act:,}원"},
             {"항목": "현지 교통", "1인 기준": f"{move_cost_per_person:,}원", "수량": "차량 1대" if transport_mode == "자차/렌트" else f"{int(num_people)}명", "합계": f"{total_move_cost:,}원"},
         ]
         st.dataframe(pd.DataFrame(cost_rows), use_container_width=True, hide_index=True)
-        st.caption("※ 숙박비와 항공권 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
+        st.caption("※ 숙박비, 항공권, 기념품 구매 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
 
     if is_flight:
         with st.container(border=True):
