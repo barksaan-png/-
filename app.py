@@ -153,6 +153,8 @@ PLAN_STYLES = {
     "3안 (맛집·밸런스)": {"color": "#0284c7", "desc": "검증된 식당·야경·휴식을 균형 있게 배분"},
 }
 
+DAY_COLORS = ["#6b4ce6", "#e53935", "#0284c7", "#16a34a", "#f59e0b", "#ec4899"]
+
 # 동일 메뉴 중복 방지를 위한 대표 음식 카테고리 키워드 매핑
 FOOD_SUBCATEGORY_KEYWORDS = {
     "규카츠": ["규카츠", "비프커틀릿", "beef cutlet"],
@@ -870,6 +872,35 @@ if st.session_state.show_results and st.session_state.active_city:
     for pk in PLAN_STYLES.keys():
         all_plans[pk] = build_plan_trip(city_df, days, visit_slots, pk, allow_repeat_kws, max_day_budget_pp=max_day_budget_pp)
 
+    # 필수 키워드(예: 치이카와 등)가 1안·2안·3안 모두에 최소 1곳씩 반드시 포함되도록 보장
+    if st.session_state.get("custom_places"):
+        c_df_all = pd.DataFrame(st.session_state.custom_places)
+        c_df_all = c_df_all[c_df_all["city"] == city]
+        if not c_df_all.empty and "custom_kw" in c_df_all.columns:
+            seen_kws = c_df_all["custom_kw"].dropna().unique().tolist()
+            for kw in seen_kws:
+                kw_best = c_df_all[c_df_all["custom_kw"] == kw].sort_values(by="score", ascending=False).iloc[0].to_dict()
+                kw_best["simple_cat"] = classify_simple_cat(kw_best.get("cat", ""), kw_best.get("query_tag", ""), kw_best.get("name", ""))
+                kw_best["food_subcat"] = detect_food_subcategory(kw_best.get("name", ""), kw_best.get("cat", "")) if kw_best["simple_cat"] == "맛집" else ""
+                kw_best["slot_name"] = f"필수 ({kw})"
+                kw_best["is_custom"] = True
+                kw_best["custom_kw"] = kw
+                kw_best_df = pd.DataFrame([kw_best])
+                for pk in all_plans.keys():
+                    already_in = any(
+                        (not ch.empty) and (kw_best["name"] in ch["name"].values)
+                        for ch in all_plans[pk]
+                    )
+                    if not already_in:
+                        target_d = 0
+                        cur_chunk = all_plans[pk][target_d]
+                        if cur_chunk.empty:
+                            all_plans[pk][target_d] = kw_best_df.copy()
+                        else:
+                            merged = pd.concat([cur_chunk, kw_best_df], ignore_index=True)
+                            merged = optimize_tsp_2opt(merged)
+                            all_plans[pk][target_d] = merged
+
     # 선택한 날짜에 기념품샵 강제 삽입 후 2-opt 최단동선 재정렬
     sv_place = st.session_state.get("souvenir_place")
     sv_day = st.session_state.get("souvenir_target_day")
@@ -1030,22 +1061,38 @@ if st.session_state.show_results and st.session_state.active_city:
             if d < len(buckets) and not buckets[d].empty:
                 folium.PolyLine(list(zip(buckets[d]["lat"], buckets[d]["lon"])), color=col, weight=2.5, opacity=0.28, dash_array="6, 8", tooltip=f"{pk} · Day {d+1}").add_to(m)
 
-    sel_color = PLAN_STYLES[plan_choice]["color"]
+    # 날짜별 색상 범례 (안 내부에서 1일차·2일차·3일차 색깔 구분)
+    day_legend_parts = [
+        f"<span style='margin-right:10px;'><b style='color:{DAY_COLORS[d % len(DAY_COLORS)]};'>━━</b> {d+1}일차</span>"
+        for d in visible_days
+    ]
+    if st.session_state.get("custom_places"):
+        day_legend_parts.append("<span><b style='color:#f59e0b;'>★</b> 필수 키워드</span>")
+    st.markdown(
+        f"<div class='legend-box' style='margin-top:4px;margin-bottom:6px;'>{''.join(day_legend_parts)}</div>",
+        unsafe_allow_html=True,
+    )
+
     for d in visible_days:
         if d >= len(active_buckets) or active_buckets[d].empty:
             continue
         chunk = active_buckets[d]
+        day_col = DAY_COLORS[d % len(DAY_COLORS)]
         route_coords = list(zip(chunk["lat"], chunk["lon"]))
         if selected_hotel is not None:
             h_coord = (selected_hotel["lat"], selected_hotel["lon"])
             route_coords = [h_coord] + route_coords + [h_coord]
-        folium.PolyLine(route_coords, color=sel_color, weight=5, opacity=0.92, tooltip=f"{plan_choice} · Day {d+1}").add_to(m)
+        folium.PolyLine(route_coords, color=day_col, weight=5, opacity=0.92, tooltip=f"{plan_choice} · {d+1}일차").add_to(m)
         for idx, (_, row) in enumerate(chunk.iterrows(), 1):
-            label = f"{idx}" if day_view != "전체 일차 보기" else f"D{d+1}-{idx}"
-            w = 26 if day_view != "전체 일차 보기" else 38
-            pin_col = "#c2185b" if row.get("is_custom", False) else sel_color
-            icon_html = f'<div style="background:{pin_col};color:white;border-radius:999px;width:{w}px;height:24px;text-align:center;line-height:24px;font-size:11px;font-weight:700;border:2px solid white;box-shadow:0 1px 4px rgba(0,0,0,.35);">{label}</div>'
-            popup_html = f"<b>Day {d+1}-{idx}. {row['name']}</b><br>{row['simple_cat']} · {row['slot_name']}<br>⭐ {row['rating']} (리뷰 {int(row['review_count']):,})"
+            is_cust = bool(row.get("is_custom", False))
+            star_prefix = "★" if is_cust else ""
+            label = f"{star_prefix}{idx}" if day_view != "전체 일차 보기" else f"{star_prefix}D{d+1}-{idx}"
+            w = (34 if is_cust else 26) if day_view != "전체 일차 보기" else (48 if is_cust else 38)
+            pin_col = "#c2185b" if is_cust else day_col
+            border_col = "#facc15" if is_cust else "white"
+            icon_html = f'<div style="background:{pin_col};color:white;border-radius:999px;width:{w}px;height:24px;text-align:center;line-height:22px;font-size:11px;font-weight:700;border:2px solid {border_col};box-shadow:0 1px 4px rgba(0,0,0,.35);">{label}</div>'
+            star_title = "★ " if is_cust else ""
+            popup_html = f"<b>{star_title}Day {d+1}-{idx}. {row['name']}</b><br>{row['simple_cat']} · {row['slot_name']}<br>⭐ {row['rating']} (리뷰 {int(row['review_count']):,})"
             folium.Marker(location=[row["lat"], row["lon"]], popup=popup_html, icon=folium.DivIcon(html=icon_html)).add_to(m)
 
     if selected_hotel is not None:
@@ -1111,7 +1158,11 @@ if st.session_state.show_results and st.session_state.active_city:
             for i, (_, row) in enumerate(chunk.iterrows()):
                 lm, lmode, _ = ds["legs"][i]
                 move_txt = f"숙소에서 {lmode} 약 {lm}분" if (i == 0 and selected_hotel is not None) else (f"이전 장소에서 {lmode} 약 {lm}분" if i > 0 else "첫 일정 출발")
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:{sel_color};'>{i+1}</div><div><b>{row['name']}</b> <span style='color:#6b7280;font-size:12px;'>· {row['slot_name']} · {move_txt}</span></div></div>", unsafe_allow_html=True)
+                _day_dot_col = DAY_COLORS[d % len(DAY_COLORS)]
+                _is_cust_row = bool(row.get("is_custom", False))
+                _star_mark = "<span style='color:#f59e0b;font-weight:700;'>★ </span>" if _is_cust_row else ""
+                _dot_bg = "#c2185b" if _is_cust_row else _day_dot_col
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:{_dot_bg};'>{i+1}</div><div>{_star_mark}<b>{row['name']}</b> <span style='color:#6b7280;font-size:12px;'>· {row['slot_name']} · {move_txt}</span></div></div>", unsafe_allow_html=True)
                 gmap_pts.append(urllib.parse.quote(f"{row['name']} {city}"))
 
             if nights > 0:
@@ -1135,9 +1186,11 @@ if st.session_state.show_results and st.session_state.active_city:
                 custom_badge = f"<span class='badge badge-cat-custom'>🎯 {row.get('custom_kw', '필수')}</span>" if row.get("is_custom", False) else ""
                 subcat_badge = f"<span class='badge badge-cat-food'>{row['food_subcat']}</span>" if row.get("food_subcat") and row["food_subcat"] != "기타 음식" else ""
                 desc_text = make_rich_description(row, city)
+                _badge_bg = "#c2185b" if row.get("is_custom", False) else DAY_COLORS[d % len(DAY_COLORS)]
+                _star_card = "<span style='color:#f59e0b;font-weight:700;'>★ </span>" if row.get("is_custom", False) else ""
                 card_html = (
                     f"<div class='place-card'>"
-                    f"<div><span class='badge-num'>{i+1}</span><b>{row['name']}</b> &nbsp;<span style='color:#d97706;'>⭐ {row['rating']} ({int(row['review_count']):,})</span></div>"
+                    f"<div><span class='badge-num' style='background:{_badge_bg};'>{i+1}</span>{_star_card}<b>{row['name']}</b> &nbsp;<span style='color:#d97706;'>⭐ {row['rating']} ({int(row['review_count']):,})</span></div>"
                     f"<div style='margin-top:6px;'>"
                     f"{custom_badge}<span class='badge {cat_cls}'>{sc}</span>{subcat_badge}"
                     f"<span class='badge badge-slot'>{row['slot_name']}</span>{move_badge}"
