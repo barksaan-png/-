@@ -817,6 +817,8 @@ if "route_segments" not in st.session_state:
     st.session_state.route_segments = []
 if "day_cities_map" not in st.session_state:
     st.session_state.day_cities_map = []
+if "day_move_times_map" not in st.session_state:
+    st.session_state.day_move_times_map = []
 
 st.title("✈️ AI 여행 동선 & 예산 플래너")
 st.caption("최단거리 2-opt 최적화 **1안/2안/3안 비교 지도** · **다중 필수 키워드 & 기념품샵 설정** · **동일 메뉴 중복 제거**")
@@ -1089,15 +1091,19 @@ with st.container(border=True):
                         "start_time": mv_t,
                     })
 
-            # 일차별(day_idx: 0 ~ days-1) 담당 도시 매핑
+            # 일차별(day_idx: 0 ~ days-1) 담당 도시 및 이동시간 매핑
             day_cities_map = []
+            day_move_times_map = []
             for d_i in range(days):
                 cur_dt = start_date + datetime.timedelta(days=d_i)
                 assigned_city = dest_city
+                assigned_time = depart_time
                 for seg in segments:
                     if seg["start"] <= cur_dt <= seg["end"]:
                         assigned_city = seg["city"]
+                        assigned_time = seg["start_time"]
                 day_cities_map.append(assigned_city)
+                day_move_times_map.append(assigned_time.strftime("%H:%M"))
 
             # 2) 모든 방문 도시(첫 목적지 + 경유지) 데이터 실시간 수집
             unique_route_cities = []
@@ -1155,6 +1161,7 @@ with st.container(border=True):
 
             st.session_state.route_segments = segments
             st.session_state.day_cities_map = day_cities_map
+            st.session_state.day_move_times_map = day_move_times_map
             st.session_state.custom_items_resolved = resolved_customs
             st.session_state.souvenir_items_resolved = resolved_souvenirs
             st.session_state.allow_repeat_kws = [k.strip() for k in allow_repeat_input.split(",") if k.strip()]
@@ -1649,27 +1656,41 @@ if st.session_state.show_results and st.session_state.active_city:
         ds = day_summaries[d]
 
         _day_city = day_cities_map[d] if d < len(day_cities_map) else city
-        _move_badge_txt = ""
-        if d > 0 and d < len(day_cities_map) and day_cities_map[d] != day_cities_map[d - 1]:
-            _move_badge_txt = f"  [🚄 {day_cities_map[d - 1]} → {_day_city} 이동]"
+        _is_move_day = (d > 0 and d < len(day_cities_map) and day_cities_map[d] != day_cities_map[d - 1])
+        _prev_city = day_cities_map[d - 1] if _is_move_day else _day_city
+        _day_move_times = st.session_state.get("day_move_times_map", [])
+        _mv_time_str = _day_move_times[d] if d < len(_day_move_times) else "10:00"
+        _move_badge_txt = f"  [🚄 {_prev_city} → {_day_city} {_mv_time_str} 이동]" if _is_move_day else ""
+
         with st.expander(f"● {d+1}일차 · {cur_date.month}/{cur_date.day} ({weekday_kr}) {_day_city} 코스  ·  {len(chunk)}곳{_move_badge_txt}", expanded=True):
             d_hotel = selected_hotel_by_city.get(_day_city)
             h_display = d_hotel["name"] if d_hotel is not None else hotel_tier
             gmap_pts = []
-            if nights > 0:
+            if _is_move_day:
+                _prev_hotel = selected_hotel_by_city.get(_prev_city)
+                _prev_h_name = _prev_hotel["name"] if _prev_hotel is not None else f"{_prev_city} 숙소"
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0f766e;'>출</div><div><b>{_prev_h_name} 체크아웃 & 출발</b> <span style='color:#6b7280;font-size:12px;'>({_mv_time_str} · {_prev_city} → {_day_city} 지역 이동)</span></div></div>", unsafe_allow_html=True)
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#d97706;'>짐</div><div><b>{h_display} 짐 맡기기 (얼리 드롭)</b> <span style='color:#6b7280;font-size:12px;'>({_day_city} 도착 후 점심 전·후 짐 보관 → 오후 일정 시작)</span></div></div>", unsafe_allow_html=True)
+                if d_hotel is not None:
+                    gmap_pts.append(urllib.parse.quote(f"{h_display} {_day_city}"))
+            elif nights > 0:
                 st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display}</b> <span style='color:#6b7280;font-size:12px;'>({_day_city} 출발 숙소 · {slots[0]})</span></div></div>", unsafe_allow_html=True)
                 if d_hotel is not None:
                     gmap_pts.append(urllib.parse.quote(f"{h_display} {_day_city}"))
 
+            _checkin_shown = False
             for i, (_, row) in enumerate(chunk.iterrows()):
                 lm, lmode, _ = ds["legs"][i]
-                move_txt = f"숙소에서 {lmode} 약 {lm}분" if (i == 0 and selected_hotel is not None) else (f"이전 장소에서 {lmode} 약 {lm}분" if i > 0 else "첫 일정 출발")
+                move_txt = f"숙소에서 {lmode} 약 {lm}분" if (i == 0 and d_hotel is not None) else (f"이전 장소에서 {lmode} 약 {lm}분" if i > 0 else "첫 일정 출발")
                 _day_dot_col = DAY_COLORS[d % len(DAY_COLORS)]
                 _is_cust_row = bool(row.get("is_custom", False))
                 _star_mark = "<span style='color:#f59e0b;font-weight:700;'>★ </span>" if _is_cust_row else ""
                 _dot_bg = "#c2185b" if _is_cust_row else _day_dot_col
                 st.markdown(f"<div class='route-row'><div class='route-dot' style='background:{_dot_bg};'>{i+1}</div><div>{_star_mark}<b>{row['name']}</b> <span style='color:#6b7280;font-size:12px;'>· {row['slot_name']} · {move_txt}</span></div></div>", unsafe_allow_html=True)
-                gmap_pts.append(urllib.parse.quote(f"{row['name']} {city}"))
+                gmap_pts.append(urllib.parse.quote(f"{row['name']} {_day_city}"))
+                if _is_move_day and not _checkin_shown and ("오후" in str(row["slot_name"]) or i == max(0, len(chunk) // 2)):
+                    st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>체</div><div><b>{h_display} 체크인 (15:00 이후)</b> <span style='color:#6b7280;font-size:12px;'>(객실 입실 · 짐 정리 후 저녁 일정 이동)</span></div></div>", unsafe_allow_html=True)
+                    _checkin_shown = True
 
             if nights > 0:
                 end_move = ""
