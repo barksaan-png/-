@@ -942,7 +942,7 @@ with st.container(border=True):
         with sc_c1:
             sv_city = st.text_input(
                 f"🏙️ 경유지 #{sv_i+1} 도시",
-                value="교토" if sv_i == 0 else "",
+                value="",
                 key=f"stopover_city_{sv_i}",
                 placeholder="예: 교토, 고베, 유후인",
             ).strip()
