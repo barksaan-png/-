@@ -1423,13 +1423,15 @@ if st.session_state.show_results and st.session_state.active_city:
                 unsafe_allow_html=True,
             )
         with h_chg_col:
-            with st.popover("🏨 호텔 변경 (5곳)", use_container_width=True):
+            with st.popover(f"🏨 {city} 호텔 변경 (5곳)", use_container_width=True):
                 st.caption("클릭하면 지도 동선과 예약 링크가 즉시 바뀝니다.")
-                for h_i, h_item in enumerate(rec_hotels):
-                    is_cur = (h_i == st.session_state[hotel_state_key])
+                _cur_city_hotels = rec_hotels_by_city.get(city, [])
+                _cur_h_key = f"sel_hotel_{city}_{hotel_tier}"
+                for h_i, h_item in enumerate(_cur_city_hotels):
+                    is_cur = (h_i == st.session_state.get(_cur_h_key, 0))
                     h_label = f"{'✅ ' if is_cur else ''}{h_i+1}. {h_item['name']} (⭐{h_item['rating']})"
-                    if st.button(h_label, key=f"chg_hotel_btn_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True):
-                        st.session_state[hotel_state_key] = h_i
+                    if st.button(h_label, key=f"chg_hotel_btn_{city}_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True):
+                        st.session_state[_cur_h_key] = h_i
                         st.rerun()
 
     vis_dfs = [active_buckets[d] for d in visible_days if d < len(active_buckets) and not active_buckets[d].empty]
