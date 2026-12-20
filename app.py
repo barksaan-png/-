@@ -594,6 +594,7 @@ def _est_flight_duration_min(dest):
     return 180
 
 AIRPORT_CODE_MAP = {
+    "인천공항": "ICN", "김포공항": "GMP", "김해공항": "PUS", "대구공항": "TAE", "청주공항": "CJJ", "제주공항": "CJU",
     "서울": "SEL", "인천": "ICN", "김포": "GMP", "부산": "PUS", "김해": "PUS", "대구": "TAE", "청주": "CJJ", "제주": "CJU", "제주도": "CJU",
     "오사카": "OSA", "간사이": "KIX", "도쿄": "TYO", "나리타": "NRT", "하네다": "HND",
     "후쿠오카": "FUK", "삿포로": "CTS", "오키나와": "OKA", "나고야": "NGO", "교토": "OSA",
@@ -616,7 +617,7 @@ def _to_airport_code(city_name):
             return v
     return c
 
-def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_time, guests, cabin_class, ret_origin=None):
+def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_time, guests, cabin_class, ret_origin=None, ret_dest=None):
     """출발 시간/복귀 시간에 맞춘 가는 편 3편 + 오는 편 3편 추천 및 예약 링크 생성"""
     trip_cabin = "b" if "비즈니스" in cabin_class else "y"
     cabin_en = "Business" if "비즈니스" in cabin_class else "Economy"
@@ -638,9 +639,11 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
     )
 
     ret_city = ret_origin if ret_origin else dest
+    ret_arr_city = ret_dest if ret_dest else origin
     o_code = _to_airport_code(origin)
     d_code = _to_airport_code(dest)
     r_code = _to_airport_code(ret_city)
+    ra_code = _to_airport_code(ret_arr_city)
     trip_out_url = (
         f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(o_code)}"
         f"&acity={urllib.parse.quote(d_code)}&ddate={d1}&rdate={d2}"
@@ -649,13 +652,13 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
     )
     trip_ret_url = (
         f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(r_code)}"
-        f"&acity={urllib.parse.quote(o_code)}&ddate={d2}"
+        f"&acity={urllib.parse.quote(ra_code)}&ddate={d2}"
         f"&triptype=ow&class={trip_cabin}&quantity={guests}"
         f"&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"
     )
     agoda_url = f"https://www.agoda.com/ko-kr/flights?cid={PARTNER_IDS['agoda_cid']}"
     q_out = urllib.parse.quote(f"Flights from {origin} to {dest} on {d1} returning {d2} {cabin_en} {guests} adults")
-    q_ret = urllib.parse.quote(f"Flights from {ret_city} to {origin} on {d2} {cabin_en} {guests} adults")
+    q_ret = urllib.parse.quote(f"Flights from {ret_city} to {ret_arr_city} on {d2} {cabin_en} {guests} adults")
 
     outbound = []
     for idx, (off, tag) in enumerate(zip(outbound_offsets, outbound_tags)):
@@ -674,7 +677,7 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         e_min = s_min + dur
         inbound.append({
             "label": f"{idx+1}편 · {_fmt_hhmm(s_min)} 출발 → {_fmt_hhmm(e_min)} 도착",
-            "desc": f"{ret_city} → {origin} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
+            "desc": f"{ret_city} → {ret_arr_city} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
             "url": trip_ret_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_ret}",
             "agoda_url": agoda_url,
         })
@@ -903,7 +906,7 @@ with st.container(border=True):
     st.subheader("1️⃣ 출발지 · 목적지(경유지) & 일정")
     r1c1, r1c2 = st.columns(2)
     with r1c1:
-        origin_city = st.text_input("🛫 출발지", value="서울").strip()
+        origin_city = st.text_input("🛫 출발 공항 (예: 인천공항, 김포공항, 김해공항)", value="인천공항").strip()
     with r1c2:
         dest_city = st.text_input("🛬 주요 목적지 (첫 번째 도시)", value=saved_cities[0] if saved_cities else "오사카").strip()
 
@@ -984,12 +987,24 @@ with st.container(border=True):
             st.session_state.stopover_count = max(0, st.session_state.stopover_count - 1)
             st.rerun()
 
+    # 복귀 시 이용 공항(귀국) - 기본값은 출발 공항과 자동 연동, 체크박스 해제/선택으로 변경 가능
+    change_return_ap = st.checkbox("✈️ 복귀 시 이용 공항(귀국)을 출발 공항과 다르게 설정", value=False, key="chk_change_return_ap")
+    if change_return_ap:
+        return_airport_city = st.text_input(
+            "🛬 복귀 시 이용 공항 (예: 김포공항, 인천공항, 김해공항)",
+            value=origin_city,
+            key="custom_return_airport",
+        ).strip() or origin_city
+    else:
+        return_airport_city = origin_city
+        st.caption(f"🛬 복귀 시 이용 공항 (출발 공항 자동 연동): **{return_airport_city}**")
+
     nights = max(0, (end_date - start_date).days)
     days = nights + 1
     schedule_label = "당일치기 (0박 1일)" if nights == 0 else f"{nights}박 {days}일"
     route_cities = [dest_city] + [s["city"] for s in stopover_inputs if s["city"]]
     return_origin_city = route_cities[-1] if route_cities else dest_city
-    route_summary = " → ".join([origin_city] + route_cities + [origin_city])
+    route_summary = " → ".join([origin_city] + route_cities + [return_airport_city])
     st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** | **{route_summary}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 복귀)")
 
     is_flight = needs_flight(origin_city, dest_city)
@@ -1612,8 +1627,8 @@ if st.session_state.show_results and st.session_state.active_city:
     if is_flight:
         _first_dest = route_cities[0] if route_cities else dest_city
         _last_ret_origin = route_cities[-1] if route_cities else dest_city
-        f_data = build_flight_links(origin_city, _first_dest, start_date, end_date, depart_time, return_time, int(num_people), cabin_class, ret_origin=_last_ret_origin)
-        _flight_title = f"{origin_city} → {_first_dest} / {_last_ret_origin} → {origin_city}" if _last_ret_origin != _first_dest else f"{origin_city} ↔ {_first_dest}"
+        f_data = build_flight_links(origin_city, _first_dest, start_date, end_date, depart_time, return_time, int(num_people), cabin_class, ret_origin=_last_ret_origin, ret_dest=return_airport_city)
+        _flight_title = f"{origin_city} → {_first_dest} / {_last_ret_origin} → {return_airport_city}" if (_last_ret_origin != _first_dest or return_airport_city != origin_city) else f"{origin_city} ↔ {_first_dest}"
         with st.container(border=True):
             st.markdown(f"**✈️ [{_flight_title}] {cabin_class} 시간대별 추천 항공편 ({int(num_people)}명)**")
             st.caption(f"출발({depart_time.strftime('%H:%M')} 기준) · 복귀({return_time.strftime('%H:%M')} 기준) 직항 예상 시간대별 3편 추천")
@@ -1628,7 +1643,7 @@ if st.session_state.show_results and st.session_state.active_city:
                     st.link_button("예약 ↗", fl["url"], use_container_width=True)
 
             st.divider()
-            st.markdown(f"**🛬 오는 편 / 복귀 ({end_date} · {return_origin_city} → {origin_city})**")
+            st.markdown(f"**🛬 오는 편 / 복귀 ({end_date} · {return_origin_city} → {return_airport_city})**")
             for fl in f_data["inbound"]:
                 c_txt, c_btn = st.columns([3, 1])
                 with c_txt:
@@ -1740,13 +1755,7 @@ if st.session_state.show_results and st.session_state.active_city:
             h_display = d_hotel["name"] if d_hotel is not None else hotel_tier
             gmap_pts = []
             if d == 0 and is_flight:
-                _ap_opts = get_intercity_transit_options("서울", "인천공항") if "서울" in origin_city else [
-                    f"공항 리무진/KTX: {origin_city} → 출발 공항 (약 1~2시간)",
-                    f"자가용/택시: {origin_city} → 출발 공항 (교통 상황에 따라 약 40~90분)",
-                ]
-                _ap_txt = " / ".join(_ap_opts)
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#4f46e5;'>공</div><div><b>{origin_city} → 인천공항 이동</b> <span style='color:#6b7280;font-size:12px;'>({_ap_txt})</span></div></div>", unsafe_allow_html=True)
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>비</div><div><b>항공 출발 ({depart_time.strftime('%H:%M')} · {origin_city} → {_day_city})</b> <span style='color:#6b7280;font-size:12px;'>(도착 후 숙소 짐 보관 · 일정 시작)</span></div></div>", unsafe_allow_html=True)
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>비</div><div><b>항공 출발 ({depart_time.strftime('%H:%M')} · {origin_city} → {_day_city})</b> <span style='color:#6b7280;font-size:12px;'>(수속 여유 있게 도착 권장 · 현지 도착 후 숙소 짐 보관)</span></div></div>", unsafe_allow_html=True)
             if _is_move_day:
                 _prev_hotel = selected_hotel_by_city.get(_prev_city)
                 _prev_h_name = _prev_hotel["name"] if _prev_hotel is not None else f"{_prev_city} 숙소"
