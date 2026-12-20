@@ -500,16 +500,88 @@ def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords,
         buckets.append(day_df)
     return buckets
 
-def build_flight_links(origin, dest, dep_date, ret_date, guests, cabin_class):
-    cabin_en = "Business" if "비즈니스" in cabin_class else "Economy"
+def _fmt_hhmm(total_min):
+    total_min = int(total_min) % (24 * 60)
+    return f"{total_min // 60:02d}:{total_min % 60:02d}"
+
+def _est_flight_duration_min(dest):
+    d = str(dest)
+    if "제주" in d:
+        return 70
+    if any(k in d for k in ["오사카", "후쿠오카", "나고야", "교토"]):
+        return 110
+    if any(k in d for k in ["도쿄", "삿포로", "오키나와", "타이베이", "타이난", "가오슝", "대만"]):
+        return 150
+    if any(k in d for k in ["홍콩", "마카오"]):
+        return 210
+    if any(k in d for k in ["다낭", "나트랑", "하노이", "호치민", "푸꾸옥", "방콕", "치앙마이", "푸켓", "세부", "보라카이"]):
+        return 300
+    if any(k in d for k in ["싱가포르", "발리", "괌", "사이판"]):
+        return 360
+    return 180
+
+def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_time, guests, cabin_class):
+    """출발 시간/복귀 시간에 맞춘 가는 편 3편 + 오는 편 3편 추천 및 예약 링크 생성"""
     trip_cabin = "b" if "비즈니스" in cabin_class else "y"
+    cabin_en = "Business" if "비즈니스" in cabin_class else "Economy"
     d1, d2 = dep_date.strftime("%Y-%m-%d"), ret_date.strftime("%Y-%m-%d")
-    q_route = urllib.parse.quote(f"{origin} {dest} 항공권 {cabin_class}")
-    return [
-        {"name": f"[트립닷컴] {origin} → {dest} ({cabin_class}) 왕복 항공편", "desc": f"{d1} 출발 ~ {d2} 귀국 · {guests}명 기준 실시간 특가", "url": f"https://kr.trip.com/flights/?dcity={urllib.parse.quote(origin)}&acity={urllib.parse.quote(dest)}&ddate={d1}&rdate={d2}&triptype=rt&class={trip_cabin}&quantity={guests}&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"},
-        {"name": f"[아고다] {origin} → {dest} ({cabin_class}) 항공 검색", "desc": "숙소+항공 함께 비교하고 파트너스 혜택 적용", "url": f"https://www.agoda.com/ko-kr/flights?cid={PARTNER_IDS['agoda_cid']}"},
-        {"name": f"[구글 플라이트] {origin} → {dest} {cabin_en} 최저가 달력", "desc": "날짜별 가격 변동 추이 한눈에 보기", "url": f"https://www.google.com/travel/flights?q={q_route}"},
-    ]
+    dur = _est_flight_duration_min(dest)
+
+    dep_base = depart_time.hour * 60 + depart_time.minute
+    ret_base = return_time.hour * 60 + return_time.minute
+
+    outbound_offsets = [0, 45, 95]
+    outbound_tags = ["정각 출발", "여유 출발", "가성비 추천"]
+    return_offsets = [0, 50, 105]
+    return_tags = ["정각 복귀", "알찬 마무리", "늦은 복귀"]
+
+    airlines = (
+        ["대한항공/아시아나", "진에어/티웨이", "제주항공/에어서울"]
+        if any(k in str(dest) for k in ["오사카", "도쿄", "후쿠오카", "삿포로", "제주", "타이베이"])
+        else ["대한항공/아시아나", "티웨이/진에어", "현지 국적기"]
+    )
+
+    trip_url = (
+        f"https://kr.trip.com/flights/?dcity={urllib.parse.quote(origin)}"
+        f"&acity={urllib.parse.quote(dest)}&ddate={d1}&rdate={d2}"
+        f"&triptype=rt&class={trip_cabin}&quantity={guests}"
+        f"&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"
+    )
+    agoda_url = f"https://www.agoda.com/ko-kr/flights?cid={PARTNER_IDS['agoda_cid']}"
+    q_out = urllib.parse.quote(f"{origin} {dest} {d1} 항공권 {cabin_class}")
+    q_ret = urllib.parse.quote(f"{dest} {origin} {d2} 항공권 {cabin_class}")
+
+    outbound = []
+    for idx, (off, tag) in enumerate(zip(outbound_offsets, outbound_tags)):
+        s_min = dep_base + off
+        e_min = s_min + dur
+        outbound.append({
+            "label": f"{idx+1}편 · {_fmt_hhmm(s_min)} 출발 → {_fmt_hhmm(e_min)} 도착",
+            "desc": f"{origin} → {dest} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
+            "url": trip_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_out}",
+            "agoda_url": agoda_url,
+        })
+
+    inbound = []
+    for idx, (off, tag) in enumerate(zip(return_offsets, return_tags)):
+        s_min = ret_base + off
+        e_min = s_min + dur
+        inbound.append({
+            "label": f"{idx+1}편 · {_fmt_hhmm(s_min)} 출발 → {_fmt_hhmm(e_min)} 도착",
+            "desc": f"{dest} → {origin} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
+            "url": trip_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_ret}",
+            "agoda_url": agoda_url,
+        })
+
+    return {
+        "outbound": outbound,
+        "inbound": inbound,
+        "summary_links": [
+            {"name": f"[트립닷컴] {origin} ↔ {dest} ({cabin_class}) 전체 실시간 특가", "url": trip_url},
+            {"name": f"[아고다] {origin} ↔ {dest} ({cabin_class}) 항공+숙소 비교", "url": agoda_url},
+            {"name": f"[구글 플라이트] {cabin_en} 최저가 달력", "url": f"https://www.google.com/travel/flights?q={q_out}"},
+        ],
+    }
 
 # ==========================================
 # 3. Google Places API (API 키 방식) 수집
@@ -1210,15 +1282,35 @@ if st.session_state.show_results and st.session_state.active_city:
         st.caption("※ 숙박비, 항공권, 기념품 구매 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
 
     if is_flight:
+        f_data = build_flight_links(origin_city, dest_city, start_date, end_date, depart_time, return_time, int(num_people), cabin_class)
         with st.container(border=True):
-            st.markdown(f"**✈️ [{origin_city} → {dest_city}] {cabin_class} 항공편 검색 & 예약 링크**")
-            for fl in build_flight_links(origin_city, dest_city, start_date, end_date, int(num_people), cabin_class):
+            st.markdown(f"**✈️ [{origin_city} ↔ {dest_city}] {cabin_class} 시간대별 추천 항공편 ({int(num_people)}명)**")
+            st.caption(f"출발({depart_time.strftime('%H:%M')} 기준) · 복귀({return_time.strftime('%H:%M')} 기준) 직항 예상 시간대별 3편 추천")
+
+            st.markdown(f"**🛫 가는 편 ({start_date} · {origin_city} → {dest_city})**")
+            for fl in f_data["outbound"]:
                 c_txt, c_btn = st.columns([3, 1])
                 with c_txt:
-                    st.markdown(f"**{fl['name']}**")
-                    st.markdown(f"<span style='color:#6b7280;font-size:13px;'>{fl['desc']}</span>", unsafe_allow_html=True)
+                    st.markdown(f"**{fl['label']}**")
+                    st.markdown(f"<span style='color:#6b7280;font-size:12.5px;'>{fl['desc']}</span>", unsafe_allow_html=True)
                 with c_btn:
-                    st.link_button("검색/예약 ↗", fl["url"], use_container_width=True)
+                    st.link_button("예약 ↗", fl["url"], use_container_width=True)
+
+            st.divider()
+            st.markdown(f"**🛬 오는 편 / 복귀 ({end_date} · {dest_city} → {origin_city})**")
+            for fl in f_data["inbound"]:
+                c_txt, c_btn = st.columns([3, 1])
+                with c_txt:
+                    st.markdown(f"**{fl['label']}**")
+                    st.markdown(f"<span style='color:#6b7280;font-size:12.5px;'>{fl['desc']}</span>", unsafe_allow_html=True)
+                with c_btn:
+                    st.link_button("예약 ↗", fl["url"], use_container_width=True)
+
+            st.divider()
+            sl_cols = st.columns(len(f_data["summary_links"]))
+            for s_col, sl in zip(sl_cols, f_data["summary_links"]):
+                with s_col:
+                    st.link_button(sl["name"].split("] ")[0] + "]", sl["url"], use_container_width=True)
 
     if nights > 0 and rec_hotels:
         with st.container(border=True):
