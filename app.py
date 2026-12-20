@@ -246,44 +246,44 @@ def optimize_tsp_2opt(df_day):
 
 INTERCITY_TRANSIT_GUIDE = {
     ("서울", "인천공항"): [
-        "공항철도(AREX 직통): 서울역 → 인천공항 약 43분",
-        "공항 리무진버스: 시내 주요 거점 → 인천공항 약 60~80분",
+        "공항철도(AREX 직통): 서울역 → 인천공항 약 43분 (약 11,000원)",
+        "공항 리무진버스: 시내 주요 거점 → 인천공항 약 60~80분 (약 17,000원)",
     ],
     ("오사카", "교토"): [
-        "JR 신쾌속: 오사카역 → 교토역 약 30분",
-        "한큐전철(특급): 우메다 → 가와라마치 약 45분",
+        "고속철도(JR 신쾌속): 오사카역 → 교토역 약 30분 (1인 약 5,500원)",
+        "한큐전철(특급): 우메다 → 가와라마치 약 45분 (1인 약 4,000원)",
     ],
     ("교토", "오사카"): [
-        "JR 신쾌속: 교토역 → 오사카역 약 30분",
-        "한큐전철(특급): 가와라마치 → 우메다 약 45분",
+        "고속철도(JR 신쾌속): 교토역 → 오사카역 약 30분 (1인 약 5,500원)",
+        "한큐전철(특급): 가와라마치 → 우메다 약 45분 (1인 약 4,000원)",
     ],
     ("오사카", "고베"): [
-        "JR 신쾌속: 오사카역 → 산노미야 약 22분",
-        "한신/한큐전철: 우메다 → 산노미야 약 30분",
+        "고속철도(JR 신쾌속): 오사카역 → 산노미야 약 22분 (1인 약 4,000원)",
+        "한신/한큐전철: 우메다 → 산노미야 약 30분 (1인 약 3,200원)",
     ],
     ("오사카", "후쿠오카"): [
-        "산요 신칸센(노조미): 신오사카 → 하카타 약 2시간 45분",
-        "국내선 항공: 간사이/이타미 → 후쿠오카 약 1시간 15분",
+        "고속철도(산요 신칸센 노조미): 신오사카 → 하카타 약 2시간 45분 (1인 약 145,000원)",
+        "국내선 항공: 간사이/이타미 → 후쿠오카 약 1시간 15분 (비행기 이동)",
     ],
     ("교토", "후쿠오카"): [
-        "신칸센(노조미): 교토 → 하카타 약 2시간 45분",
-        "JR+항공: 교토 → 간사이/이타미(약 1시간 20분) → 후쿠오카(약 1시간 15분)",
+        "고속철도(신칸센 노조미): 교토 → 하카타 약 2시간 45분 (1인 약 155,000원)",
+        "JR+항공: 교토 → 간사이/이타미(약 1시간 20분) → 후쿠오카(약 1시간 15분, 비행기 이동)",
     ],
     ("오사카", "도쿄"): [
-        "도카이도 신칸센(노조미): 신오사카 → 도쿄 약 2시간 30분",
-        "국내선 항공: 간사이/이타미 → 하네다/나리타 약 1시간 15분",
+        "고속철도(도카이도 신칸센 노조미): 신오사카 → 도쿄 약 2시간 30분 (1인 약 135,000원)",
+        "국내선 항공: 간사이/이타미 → 하네다/나리타 약 1시간 15분 (비행기 이동)",
     ],
     ("교토", "도쿄"): [
-        "도카이도 신칸센(노조미): 교토 → 도쿄 약 2시간 15분",
-        "고속버스(야간): 교토 → 신주쿠/도쿄 약 7~8시간",
+        "고속철도(도카이도 신칸센 노조미): 교토 → 도쿄 약 2시간 15분 (1인 약 130,000원)",
+        "고속버스(야간): 교토 → 신주쿠/도쿄 약 7~8시간 (1인 약 50,000~80,000원)",
     ],
     ("후쿠오카", "유후인"): [
-        "JR 특급(유후인노모리): 하카타 → 유후인 약 2시간 15분",
-        "고속버스: 하카타/텐진 → 유후인 약 2시간",
+        "고속철도(JR 특급 유후인노모리): 하카타 → 유후인 약 2시간 15분 (1인 약 50,000원)",
+        "고속버스: 하카타/텐진 → 유후인 약 2시간 (1인 약 30,000원)",
     ],
     ("후쿠오카", "벳푸"): [
-        "JR 특급(소닉): 하카타 → 벳푸 약 2시간",
-        "고속버스: 하카타/텐진 → 벳푸 약 2시간 30분",
+        "고속철도(JR 특급 소닉): 하카타 → 벳푸 약 2시간 (1인 약 52,000원)",
+        "고속버스: 하카타/텐진 → 벳푸 약 2시간 30분 (1인 약 32,000원)",
     ],
 }
 
@@ -295,8 +295,8 @@ def get_intercity_transit_options(city_from, city_to):
         if k1 in f and k2 in t:
             return opts
     return [
-        f"기차/신칸센·고속열차: {f} → {t} (구간에 따라 약 30분~2시간 30분)",
-        f"고속버스/택시·국내선: {f} → {t} (교통 상황에 따라 약 1시간~3시간)",
+        f"고속철도(신칸센/KTX 등): {f} → {t} (약 30분~2시간 45분 · 1인 약 15,000~150,000원)",
+        f"고속버스/국내선: {f} → {t} (교통 상황에 따라 약 1시간~3시간)",
     ]
 
 def estimate_leg(dist_km, transport_mode):
@@ -1138,7 +1138,9 @@ with st.container(border=True):
         cm = c_map if c_map is not None else preview_day_cities
         base = f"{d_idx+1}일차{suffix}"
         if d_idx > 0 and d_idx < len(cm) and cm[d_idx] and cm[d_idx] != cm[d_idx - 1]:
-            return f"{base} ({cm[d_idx]} 이동)"
+            _is_fl_leg = needs_flight(cm[d_idx - 1], cm[d_idx])
+            _mode_tag = "비행기 이동" if _is_fl_leg else "고속철도 이동"
+            return f"{base} ({cm[d_idx]} · {_mode_tag})"
         return base
     st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** | **{route_summary}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 복귀)")
 
@@ -1644,16 +1646,20 @@ if st.session_state.show_results and st.session_state.active_city:
     local_total = total_food_act + total_move_cost
 
     _pp_total = int(round(local_total / max(1, int(num_people))))
-    m1, m2, m3 = st.columns([1.45, 0.85, 0.85])
+    m1, m2, m3 = st.columns([1.3, 0.9, 0.9])
     if day_view == "전체 일차 보기":
-        m1.metric(f"예상 현지 예산 ({int(num_people)}명)", f"약 {local_total:,}원 (인당 약 {_pp_total:,}원)")
+        with m1:
+            st.metric(f"예상 현지 예산 ({int(num_people)}명)", f"약 {local_total:,}원")
+            st.markdown(f"<div style='font-size:12.5px;color:#4b5563;margin-top:-12px;'>(인당 약 {_pp_total:,}원)</div>", unsafe_allow_html=True)
         m2.metric("총 이동거리", f"약 {total_dist_km:.1f}km")
         m3.metric("총 이동시간", f"약 {total_move_min}분")
     else:
         sel_d = visible_days[0]
         ds_sel = day_summaries[sel_d]
         _pp_day = int(round(ds_sel["local_total"] / max(1, int(num_people))))
-        m1.metric(f"{sel_d+1}일차 예상 현지 예산 ({int(num_people)}명)", f"약 {ds_sel['local_total']:,}원 (인당 약 {_pp_day:,}원)")
+        with m1:
+            st.metric(f"{sel_d+1}일차 예상 현지 예산 ({int(num_people)}명)", f"약 {ds_sel['local_total']:,}원")
+            st.markdown(f"<div style='font-size:12.5px;color:#4b5563;margin-top:-12px;'>(인당 약 {_pp_day:,}원)</div>", unsafe_allow_html=True)
         m2.metric(f"{sel_d+1}일차 이동거리", f"약 {ds_sel['dist']:.1f}km")
         m3.metric(f"{sel_d+1}일차 이동시간", f"약 {ds_sel['min']}분")
     st.caption("※ 숙박/항공/기념품 제외 · 테마파크 등 입장료 예산은 시즌·옵션에 따라 변동될 수 있습니다.")
@@ -1907,7 +1913,10 @@ if st.session_state.show_results and st.session_state.active_city:
         _prev_city = day_cities_map[d - 1] if _is_move_day else _day_city
         _day_move_times = st.session_state.get("day_move_times_map", [])
         _mv_time_str = _day_move_times[d] if d < len(_day_move_times) else "10:00"
-        _move_badge_txt = f"  [🚄 {_prev_city} → {_day_city} {_mv_time_str} 이동]" if _is_move_day else ""
+        _is_fl_mv = _is_move_day and needs_flight(_prev_city, _day_city)
+        _mv_icon = "✈️" if _is_fl_mv else "🚄"
+        _mv_label = "비행기 이동" if _is_fl_mv else "고속철도 이동"
+        _move_badge_txt = f"  [{_mv_icon} {_prev_city} → {_day_city} {_mv_time_str} {_mv_label}]" if _is_move_day else ""
 
         with st.expander(f"● {d+1}일차 · {cur_date.month}/{cur_date.day} ({weekday_kr}) {_day_city} 코스  ·  {len(chunk)}곳{_move_badge_txt}", expanded=True):
             d_hotel = selected_hotel_by_city.get(_day_city)
