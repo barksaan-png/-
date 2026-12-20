@@ -831,26 +831,32 @@ with st.container(border=True):
     if saved_cities:
         st.caption(f"💾 저장된 도시: {', '.join(saved_cities)}")
 
+    has_stopover = st.session_state.stopover_count > 0
     d1c1, d1c2, d1c3, d1c4 = st.columns([1.2, 0.9, 1.2, 0.9])
     with d1c1:
         start_date = st.date_input("📅 출발일", value=datetime.date.today() + datetime.timedelta(days=14))
     with d1c2:
         depart_time = st.time_input("🕘 출발 시간", value=datetime.time(9, 0))
     with d1c3:
-        first_leg_end_label = "📅 다음 도시 이동일" if st.session_state.stopover_count > 0 else "📅 복귀일"
+        first_leg_end_label = "📅 다음 도시 이동일" if has_stopover else "📅 복귀일"
         first_end_date = st.date_input(
             first_leg_end_label,
             value=max(start_date + datetime.timedelta(days=2), start_date),
             min_value=start_date,
+            key="first_leg_end_date",
         )
     with d1c4:
-        return_time = st.time_input("🕕 복귀 시간", value=datetime.time(18, 0))
+        if has_stopover:
+            first_move_time = st.time_input("🕙 이동 시간", value=datetime.time(10, 0), key="first_move_time")
+        else:
+            return_time = st.time_input("🕕 복귀 시간", value=datetime.time(18, 0), key="main_return_time")
 
     stopover_inputs = []
     prev_leg_end = first_end_date
     for sv_i in range(st.session_state.stopover_count):
+        is_last_stop = (sv_i == st.session_state.stopover_count - 1)
         st.markdown(f"<div style='margin-top:6px;font-size:13px;font-weight:600;color:#4b5563;'>➕ 경유지 #{sv_i+1}</div>", unsafe_allow_html=True)
-        sc_c1, sc_c2, sc_c3, sc_c4 = st.columns([1.3, 1.1, 0.9, 1.1])
+        sc_c1, sc_c2, sc_c3, sc_c4 = st.columns([1.3, 1.1, 1.1, 0.9])
         with sc_c1:
             sv_city = st.text_input(
                 f"🏙️ 경유지 #{sv_i+1} 도시",
@@ -859,29 +865,33 @@ with st.container(border=True):
                 placeholder="예: 교토, 고베, 유후인",
             ).strip()
         with sc_c2:
-            # 이전 구간의 복귀일(이동일)이 자동으로 다음 경유지의 출발일로 설정됨
-            sv_start = st.date_input(
-                f"📅 출발일 (자동 연동)",
+            # 이전 구간의 다음 도시 이동일이 바뀔 때마다 즉시 동기화
+            sv_start_key = f"stopover_start_{sv_i}"
+            st.session_state[sv_start_key] = prev_leg_end
+            st.date_input(
+                "📅 출발일 (자동 연동)",
                 value=prev_leg_end,
                 disabled=True,
-                key=f"stopover_start_{sv_i}",
+                key=sv_start_key,
             )
         with sc_c3:
-            sv_time = st.time_input(
-                f"🕙 출발 시간",
-                value=datetime.time(10, 0),
-                key=f"stopover_time_{sv_i}",
-            )
-        with sc_c4:
-            is_last_stop = (sv_i == st.session_state.stopover_count - 1)
             sv_end_label = "📅 최종 복귀일" if is_last_stop else "📅 다음 도시 이동일"
+            sv_end_key = f"stopover_end_{sv_i}"
+            # 이전 이동일이 바뀌어 기존 종료일보다 늦어지면 자동으로 함께 밀어줌
+            cur_sv_end = st.session_state.get(sv_end_key, prev_leg_end + datetime.timedelta(days=1))
+            if cur_sv_end < prev_leg_end:
+                st.session_state[sv_end_key] = prev_leg_end + datetime.timedelta(days=1)
             sv_end = st.date_input(
                 sv_end_label,
-                value=max(prev_leg_end + datetime.timedelta(days=1), prev_leg_end),
                 min_value=prev_leg_end,
-                key=f"stopover_end_{sv_i}",
+                key=sv_end_key,
             )
-        stopover_inputs.append({"city": sv_city, "start": prev_leg_end, "time": sv_time, "end": sv_end})
+        with sc_c4:
+            if is_last_stop:
+                return_time = st.time_input("🕕 최종 복귀 시간", value=datetime.time(18, 0), key="final_return_time")
+            else:
+                st.time_input("🕙 이동 시간", value=datetime.time(10, 0), key=f"stopover_move_time_{sv_i}")
+        stopover_inputs.append({"city": sv_city, "start": prev_leg_end, "end": sv_end})
         prev_leg_end = sv_end
 
     end_date = prev_leg_end
