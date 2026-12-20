@@ -1305,20 +1305,40 @@ if st.session_state.show_results and st.session_state.active_city:
     visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.replace("일차 보기", "")) - 1]
     active_buckets = all_plans[plan_choice]
 
-    # 추천 호텔 5곳 조회
-    _non_empty = [c for c in active_buckets if not c.empty]
-    _center_lat = float(pd.concat(_non_empty, ignore_index=True)["lat"].mean()) if _non_empty else float(city_df["lat"].mean())
-    _center_lon = float(pd.concat(_non_empty, ignore_index=True)["lon"].mean()) if _non_empty else float(city_df["lon"].mean())
-    rec_hotels = fetch_recommended_hotels(city, hotel_tier, _center_lat, _center_lon, max_count=5) if nights > 0 else []
+    # 지역(도시)별 추천 호텔 TOP 5 조회 (경유지가 생기면 연박 설정이어도 도시별로 호텔 분리)
+    unique_stay_cities = []
+    for c_nm in day_cities_map:
+        if c_nm and c_nm not in unique_stay_cities:
+            unique_stay_cities.append(c_nm)
 
-    hotel_state_key = f"sel_hotel_{city}_{hotel_tier}"
-    if hotel_state_key not in st.session_state or st.session_state[hotel_state_key] >= len(rec_hotels):
-        st.session_state[hotel_state_key] = 0
-    selected_hotel = rec_hotels[st.session_state[hotel_state_key]] if rec_hotels else None
+    rec_hotels_by_city = {}
+    selected_hotel_by_city = {}
+    if nights > 0:
+        for c_nm in unique_stay_cities:
+            _c_chunks = [active_buckets[d_i] for d_i in range(days) if d_i < len(day_cities_map) and day_cities_map[d_i] == c_nm and not active_buckets[d_i].empty]
+            if _c_chunks:
+                _c_df_pts = pd.concat(_c_chunks, ignore_index=True)
+                _clat, _clon = float(_c_df_pts["lat"].mean()), float(_c_df_pts["lon"].mean())
+            elif c_nm in city_dfs and not city_dfs[c_nm].empty:
+                _clat, _clon = float(city_dfs[c_nm]["lat"].mean()), float(city_dfs[c_nm]["lon"].mean())
+            else:
+                _clat, _clon = float(city_df["lat"].mean()), float(city_df["lon"].mean())
+
+            c_hotels = fetch_recommended_hotels(c_nm, hotel_tier, _clat, _clon, max_count=5)
+            rec_hotels_by_city[c_nm] = c_hotels
+
+            c_h_key = f"sel_hotel_{c_nm}_{hotel_tier}"
+            if c_h_key not in st.session_state or st.session_state[c_h_key] >= len(c_hotels):
+                st.session_state[c_h_key] = 0
+            selected_hotel_by_city[c_nm] = c_hotels[st.session_state[c_h_key]] if c_hotels else None
+
+    selected_hotel = selected_hotel_by_city.get(city)
 
     day_summaries = []
     total_dist_km, total_move_min, move_cost_per_person, food_act_per_person = 0.0, 0, 0, 0
     for d, chunk in enumerate(active_buckets):
+        d_city_cur = day_cities_map[d] if d < len(day_cities_map) else city
+        d_hotel = selected_hotel_by_city.get(d_city_cur)
         d_dist, d_min, d_cost, d_food_pp, legs = 0.0, 0, 0, 0, []
         if not chunk.empty:
             _non_sv = chunk[chunk.get("custom_kw", "") != "기념품샵"] if "custom_kw" in chunk.columns else chunk
@@ -1326,8 +1346,8 @@ if st.session_state.show_results and st.session_state.active_city:
             food_act_per_person += d_food_pp
             for i in range(len(chunk)):
                 if i == 0:
-                    if selected_hotel is not None:
-                        dk_h = haversine_km(selected_hotel["lat"], selected_hotel["lon"], chunk.iloc[0]["lat"], chunk.iloc[0]["lon"])
+                    if d_hotel is not None:
+                        dk_h = haversine_km(d_hotel["lat"], d_hotel["lon"], chunk.iloc[0]["lat"], chunk.iloc[0]["lon"])
                         lm_h, lmode_h, lfare_h = estimate_leg(dk_h, transport_mode)
                         d_dist += dk_h
                         d_min += lm_h
@@ -1343,8 +1363,8 @@ if st.session_state.show_results and st.session_state.active_city:
                     d_min += lm
                     d_cost += lfare
                     legs.append((lm, lmode, lfare))
-            if selected_hotel is not None:
-                dk_end = haversine_km(chunk.iloc[-1]["lat"], chunk.iloc[-1]["lon"], selected_hotel["lat"], selected_hotel["lon"])
+            if d_hotel is not None:
+                dk_end = haversine_km(chunk.iloc[-1]["lat"], chunk.iloc[-1]["lon"], d_hotel["lat"], d_hotel["lon"])
                 lm_end, lmode_end, lfare_end = estimate_leg(dk_end, transport_mode)
                 d_dist += dk_end
                 d_min += lm_end
@@ -1522,22 +1542,32 @@ if st.session_state.show_results and st.session_state.active_city:
                 with s_col:
                     st.link_button(sl["name"].split("] ")[0] + "]", sl["url"], use_container_width=True)
 
-    if nights > 0 and rec_hotels:
-        with st.container(border=True):
-            st.markdown(f"**🏨 [{city}] 추천 숙소 TOP {len(rec_hotels)} (선택 시 동선 반영 & 바로 예약)**")
-            for h_i, h_item in enumerate(rec_hotels):
-                is_cur = (h_i == st.session_state[hotel_state_key])
-                hc1, hc2, hc3 = st.columns([3, 1, 1])
-                with hc1:
-                    badge_cur = " `선택됨`" if is_cur else ""
-                    st.markdown(f"**{h_i+1}. {h_item['name']}**{badge_cur} &nbsp; ⭐ {h_item['rating']} ({h_item['review_count']:,})")
-                with hc2:
-                    if st.button("동선 적용" if not is_cur else "적용 중", key=f"list_hotel_sel_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True, disabled=is_cur):
-                        st.session_state[hotel_state_key] = h_i
-                        st.rerun()
-                with hc3:
-                    h_links = build_single_hotel_links(h_item["name"], city, start_date, end_date, int(num_people), rooms_needed)
-                    st.link_button("예약 ↗", h_links[0]["url"], use_container_width=True)
+    if nights > 0 and rec_hotels_by_city:
+        for c_nm in unique_stay_cities:
+            c_hotels = rec_hotels_by_city.get(c_nm, [])
+            if not c_hotels:
+                continue
+            c_h_key = f"sel_hotel_{c_nm}_{hotel_tier}"
+            c_days_idx = [d_i for d_i in range(days) if d_i < len(day_cities_map) and day_cities_map[d_i] == c_nm]
+            c_ci = start_date + datetime.timedelta(days=min(c_days_idx)) if c_days_idx else start_date
+            c_co = start_date + datetime.timedelta(days=max(c_days_idx) + 1) if c_days_idx else end_date
+            c_day_lbl = f"{min(c_days_idx)+1}~{max(c_days_idx)+1}일차" if len(c_days_idx) > 1 else f"{c_days_idx[0]+1}일차"
+
+            with st.container(border=True):
+                st.markdown(f"**🏨 [{c_nm}] 추천 숙소 TOP {len(c_hotels)}** &nbsp; <span style='color:#6b7280;font-size:12.5px;'>({c_day_lbl} · {c_ci} ~ {c_co})</span>", unsafe_allow_html=True)
+                for h_i, h_item in enumerate(c_hotels):
+                    is_cur = (h_i == st.session_state.get(c_h_key, 0))
+                    hc1, hc2, hc3 = st.columns([3, 1, 1])
+                    with hc1:
+                        badge_cur = " `선택됨`" if is_cur else ""
+                        st.markdown(f"**{h_i+1}. {h_item['name']}**{badge_cur} &nbsp; ⭐ {h_item['rating']} ({h_item['review_count']:,})")
+                    with hc2:
+                        if st.button("동선 적용" if not is_cur else "적용 중", key=f"list_hotel_sel_{c_nm}_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True, disabled=is_cur):
+                            st.session_state[c_h_key] = h_i
+                            st.rerun()
+                    with hc3:
+                        h_links = build_single_hotel_links(h_item["name"], c_nm, c_ci, c_co, int(num_people), rooms_needed)
+                        st.link_button("예약 ↗", h_links[0]["url"], use_container_width=True)
 
     ch_left, ch_right = st.columns([4, 1])
     with ch_left:
@@ -1597,12 +1627,13 @@ if st.session_state.show_results and st.session_state.active_city:
         if d > 0 and d < len(day_cities_map) and day_cities_map[d] != day_cities_map[d - 1]:
             _move_badge_txt = f"  [🚄 {day_cities_map[d - 1]} → {_day_city} 이동]"
         with st.expander(f"● {d+1}일차 · {cur_date.month}/{cur_date.day} ({weekday_kr}) {_day_city} 코스  ·  {len(chunk)}곳{_move_badge_txt}", expanded=True):
-            h_display = selected_hotel["name"] if selected_hotel is not None else hotel_tier
+            d_hotel = selected_hotel_by_city.get(_day_city)
+            h_display = d_hotel["name"] if d_hotel is not None else hotel_tier
             gmap_pts = []
             if nights > 0:
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display}</b> <span style='color:#6b7280;font-size:12px;'>(출발 숙소 · {slots[0]})</span></div></div>", unsafe_allow_html=True)
-                if selected_hotel is not None:
-                    gmap_pts.append(urllib.parse.quote(f"{h_display} {city}"))
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display}</b> <span style='color:#6b7280;font-size:12px;'>({_day_city} 출발 숙소 · {slots[0]})</span></div></div>", unsafe_allow_html=True)
+                if d_hotel is not None:
+                    gmap_pts.append(urllib.parse.quote(f"{h_display} {_day_city}"))
 
             for i, (_, row) in enumerate(chunk.iterrows()):
                 lm, lmode, _ = ds["legs"][i]
