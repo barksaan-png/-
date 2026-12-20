@@ -155,6 +155,8 @@ PLAN_STYLES = {
 
 DAY_COLORS = ["#6b4ce6", "#e53935", "#0284c7", "#16a34a", "#f59e0b", "#ec4899"]
 
+TIME_SLOTS_OPTIONS = ["아침", "점심", "저녁", "야간"]
+
 # 동일 메뉴 중복 방지를 위한 대표 음식 카테고리 키워드 매핑
 FOOD_SUBCATEGORY_KEYWORDS = {
     "규카츠": ["규카츠", "비프커틀릿", "beef cutlet"],
@@ -175,7 +177,6 @@ FOOD_SUBCATEGORY_KEYWORDS = {
     "파스타/피자": ["파스타", "피자", "이탈리안", "pasta", "pizza"],
 }
 
-# 대표 메뉴 안내 사전
 SIGNATURE_MENU_HINTS = {
     "규카츠": "레어 상태로 나오는 소고기 등심 규카츠를 개인 화로에 원하는 굽기로 구워 먹는 것이 대표 메뉴입니다. 와사비·간장·특제 소스 조합과 양배추 샐러드, 미소국 세트 구성이 인기입니다.",
     "돈카츠": "두툼한 등심(로스)·안심(히레) 돈카츠 정식이 주력입니다. 바삭한 튀김옷과 육즙이 특징이며, 밥·장국·양배추와 곁들여 든든한 한 끼로 좋습니다.",
@@ -281,7 +282,6 @@ def detect_food_subcategory(name_text, cat_text=""):
     return str(cat_text).strip() or "기타 음식"
 
 def make_rich_description(row, city):
-    """대표 메뉴·판매 품목·특징·방문 팁을 담은 3~4줄 상세 설명 생성"""
     name = str(row["name"])
     cat = str(row["cat"])
     simple = str(row["simple_cat"])
@@ -296,7 +296,7 @@ def make_rich_description(row, city):
         if row.get("custom_kw") == "기념품샵":
             lines.append("🎁 **기념품 쇼핑 필수 방문지**로 선택하신 날짜 동선에 반영되었습니다. 현지 과자·캐릭터 굿즈·화장품·기념품 구매에 추천합니다.")
         else:
-            lines.append(f"사용자님이 직접 추가하신 **'{row.get('custom_kw', '필수 테마')}' 필수 방문지**로, 최우선으로 동선에 반영되었습니다.")
+            lines.append(f"사용자님이 직접 추가하신 **'{row.get('custom_kw', '필수 테마')}' 필수 방문지**로, 선택하신 날짜·시간대에 배치되었습니다.")
 
     if summary and summary.lower() != "nan":
         lines.append(summary)
@@ -324,12 +324,24 @@ def make_rich_description(row, city):
 
     return "<br>".join(lines[:4])
 
+def insert_by_time(chunk_df, row_df, time_choice):
+    """시간대(아침/점심/저녁/야간)에 맞춰 하루 동선 내 적절한 위치에 삽입"""
+    if chunk_df.empty:
+        return row_df.copy()
+    if time_choice == "아침":
+        return pd.concat([row_df, chunk_df], ignore_index=True)
+    if time_choice == "점심":
+        mid = max(1, len(chunk_df) // 3)
+        return pd.concat([chunk_df.iloc[:mid], row_df, chunk_df.iloc[mid:]], ignore_index=True)
+    if time_choice == "저녁":
+        mid = max(1, (len(chunk_df) * 2) // 3)
+        return pd.concat([chunk_df.iloc[:mid], row_df, chunk_df.iloc[mid:]], ignore_index=True)
+    if time_choice == "야간":
+        return pd.concat([chunk_df, row_df], ignore_index=True)
+    merged = pd.concat([chunk_df, row_df], ignore_index=True)
+    return optimize_tsp_2opt(merged)
+
 def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subcats, allow_repeat_keywords, optimize_mode="distance", max_day_budget_pp=None):
-    """
-    - 점심/저녁 슬롯에는 반드시 맛집(또는 상점가/시장) 우선 배정
-    - 동일 음식 서브카테고리(예: 규카츠 먹었으면 다른 날 규카츠 제외) 자동 중복 차단
-    - 단, 사용자가 허용한 테마 키워드(예: 라멘 투어)는 중복 허용
-    """
     avail = pool_df[~pool_df["name"].isin(used_names)].copy()
     if avail.empty:
         return pd.DataFrame()
@@ -339,7 +351,6 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
     local_food_subcats = set()
 
     def is_food_allowed(subcat_val, name_val):
-        # 사용자가 허용한 키워드(예: 라멘)는 중복 허용
         for kw in allow_repeat_keywords:
             if kw and (kw.lower() in subcat_val.lower() or kw.lower() in str(name_val).lower()):
                 return True
@@ -387,19 +398,8 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
     tour_pool = avail[avail["simple_cat"] == "관광지"]
     cafe_pool = avail[avail["simple_cat"] == "카페"]
 
-    # 사용자가 직접 검색해 추가한 필수 장소가 있으면 최우선 1개 포함
-    custom_avail = avail[avail.get("is_custom", False) == True] if "is_custom" in avail.columns else pd.DataFrame()
     anchor = None
-
-    slot_list = list(visit_slots)
-    if not custom_avail.empty and len(slot_list) > 0:
-        cr = pick_one(custom_avail, anchor, check_food_dup=False, allow_over_budget=True)
-        if cr is not None:
-            picked_rows.append(cr)
-            anchor = (cr["lat"], cr["lon"])
-            slot_list = slot_list[1:]
-
-    for slot in slot_list:
+    for slot in visit_slots:
         if slot in ["점심", "저녁"]:
             r = pick_one(food_pool, anchor, check_food_dup=True)
             if r is None:
@@ -434,7 +434,9 @@ def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords,
     used = set()
     used_food_subcats = set()
     buckets = []
-    base_df = city_df.copy()
+    # 커스텀(필수 키워드/기념품샵)은 기본 생성 단계에서 빼고,
+    # 사용자가 지정한 날짜/시간대에만 정확히 삽입하여 중복(예: 라멘 3일 뜨는 버그)을 원천 차단
+    base_df = city_df[~city_df.get("is_custom", False)].copy() if "is_custom" in city_df.columns else city_df.copy()
 
     if mode_key == "1안 (최단거리 최적화)":
         opt_mode = "distance"
@@ -454,17 +456,6 @@ def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords,
         day_df = build_day_with_strict_slots(sub, visit_slots, used, used_food_subcats, allow_repeat_keywords, optimize_mode=opt_mode, max_day_budget_pp=max_day_budget_pp)
         buckets.append(day_df)
     return buckets
-
-def build_hotel_links(city, check_in, check_out, guests, rooms, tier_name):
-    tier = HOTEL_TIERS[tier_name]
-    q_city = urllib.parse.quote(f"{city} {tier['query']}")
-    q_plain = urllib.parse.quote(city)
-    ci, co = check_in.strftime("%Y-%m-%d"), check_out.strftime("%Y-%m-%d")
-    return [
-        {"name": f"[아고다] {city} {tier_name} 검색", "desc": f"{ci} ~ {co} · {guests}명 / 객실 {rooms}개 기준", "url": f"https://www.agoda.com/ko-kr/search?city={q_plain}&checkIn={ci}&checkOut={co}&adults={guests}&rooms={rooms}&cid={PARTNER_IDS['agoda_cid']}"},
-        {"name": f"[트립닷컴] {city} {tier['query']} 비교", "desc": f"평점·후기순 정렬 · {tier_name} 예산대 필터", "url": f"https://kr.trip.com/hotels/list?keyword={q_city}&checkin={ci}&checkout={co}&adult={guests}&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"},
-        {"name": f"[구글 호텔] {city} 위치·시세 확인", "desc": "지도 위치와 실제 1박 시세 빠르게 비교", "url": f"https://www.google.com/travel/hotels/{q_plain}?q={q_city}"},
-    ]
 
 def build_flight_links(origin, dest, dep_date, ret_date, guests, cabin_class):
     cabin_en = "Business" if "비즈니스" in cabin_class else "Economy"
@@ -486,7 +477,6 @@ def get_api_key():
     return os.environ.get("GOOGLE_PLACES_API_KEY", "")
 
 def fetch_custom_keyword_places(city_name, keyword):
-    """사용자 테마/필수 키워드(예: 치이카와, 라멘) 실시간 검색 후 반환"""
     api_key = get_api_key()
     if not api_key:
         return []
@@ -526,7 +516,6 @@ def fetch_custom_keyword_places(city_name, keyword):
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_recommended_hotels(city_name, tier_name, center_lat, center_lon, max_count=5):
-    """동선 중심 인근에서 선택한 숙소 등급에 맞는 추천 호텔 5곳 조회"""
     api_key = get_api_key()
     tier = HOTEL_TIERS.get(tier_name, {"query": "호텔"})
     hotels = []
@@ -662,49 +651,54 @@ if "show_results" not in st.session_state:
     st.session_state.show_results = False
 if "active_city" not in st.session_state:
     st.session_state.active_city = None
-if "custom_places" not in st.session_state:
-    st.session_state.custom_places = []
-if "souvenir_place" not in st.session_state:
-    st.session_state.souvenir_place = None
-if "souvenir_target_day" not in st.session_state:
-    st.session_state.souvenir_target_day = None
-if "custom_target_day" not in st.session_state:
-    st.session_state.custom_target_day = None
-if "custom_target_time" not in st.session_state:
-    st.session_state.custom_target_time = "상관없음 (자동)"
+if "custom_option_count" not in st.session_state:
+    st.session_state.custom_option_count = 1
+if "souvenir_option_count" not in st.session_state:
+    st.session_state.souvenir_option_count = 1
+if "custom_items_resolved" not in st.session_state:
+    st.session_state.custom_items_resolved = []
+if "souvenir_items_resolved" not in st.session_state:
+    st.session_state.souvenir_items_resolved = []
 if "excluded_places" not in st.session_state:
     st.session_state.excluded_places = {}
 if "edit_course_mode" not in st.session_state:
     st.session_state.edit_course_mode = False
 
 st.title("✈️ AI 여행 동선 & 예산 플래너")
-st.caption("최단거리 2-opt 최적화 **1안/2안/3안 비교 지도** · **동일 메뉴 중복 제거** · **필수 테마(치이카와·라멘 투어 등) 검색 반영**")
+st.caption("최단거리 2-opt 최적화 **1안/2안/3안 비교 지도** · **다중 필수 키워드 & 기념품샵 설정** · **동일 메뉴 중복 제거**")
 
 df_all = load_data()
 saved_cities = sorted(df_all["city"].dropna().unique().tolist()) if not df_all.empty else []
 
 with st.container(border=True):
     st.subheader("1️⃣ 출발지 · 목적지 & 일정")
-    r1c1, r1c2, r1c3 = st.columns([1, 1, 1])
+    r1c1, r1c2 = st.columns(2)
     with r1c1:
         origin_city = st.text_input("🛫 출발지", value="서울").strip()
     with r1c2:
         dest_city = st.text_input("🛬 목적지 (여행 도시)", value=saved_cities[0] if saved_cities else "오사카").strip()
-    with r1c3:
-        schedule_type = st.selectbox("🗓️ 일정", ["당일치기 (0박 1일)", "1박 2일", "2박 3일", "3박 4일"], index=2)
 
     if saved_cities:
         st.caption(f"💾 저장된 도시: {', '.join(saved_cities)}")
 
-    d1c1, d1c2 = st.columns(2)
-    nights_map = {"당일치기 (0박 1일)": 0, "1박 2일": 1, "2박 3일": 2, "3박 4일": 3}
-    nights = nights_map[schedule_type]
-    days = nights + 1
+    d1c1, d1c2, d1c3, d1c4 = st.columns([1.2, 0.9, 1.2, 0.9])
     with d1c1:
         start_date = st.date_input("📅 출발일", value=datetime.date.today() + datetime.timedelta(days=14))
-    end_date = start_date + datetime.timedelta(days=nights)
     with d1c2:
-        st.text_input("📅 도착/체크아웃일", value=end_date.strftime("%Y-%m-%d"), disabled=True)
+        depart_time = st.time_input("🕘 출발 시간", value=datetime.time(9, 0))
+    with d1c3:
+        end_date = st.date_input(
+            "📅 도착일",
+            value=max(start_date + datetime.timedelta(days=2), start_date),
+            min_value=start_date,
+        )
+    with d1c4:
+        return_time = st.time_input("🕕 도착 시간", value=datetime.time(18, 0))
+
+    nights = max(0, (end_date - start_date).days)
+    days = nights + 1
+    schedule_label = "당일치기 (0박 1일)" if nights == 0 else f"{nights}박 {days}일"
+    st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 도착)")
 
     is_flight = needs_flight(origin_city, dest_city)
     cabin_class = "이코노미"
@@ -743,55 +737,96 @@ with st.container(border=True):
         )
 
     st.divider()
+    # ==========================================
+    # 3️⃣ 필수 테마 · 취향 옵션 (+ 추가 / - 제거, 날짜 중복 체크)
+    # ==========================================
     st.subheader("3️⃣ 필수 테마 · 취향 옵션 (동선 반영)")
-    t1, t2, t3, t4 = st.columns([1.8, 1, 1, 1.1])
-    with t1:
-        custom_kw_input = st.text_input(
-            "🎯 꼭 가고 싶은 키워드 (쉼표로 구분, 예: 치이카와, 라멘)",
-            value="",
-            placeholder="예: 치이카와, 라멘",
-        )
-    with t2:
-        custom_day_options = ["자동 배치"] + [f"{d+1}일차" for d in range(days)]
-        custom_day_choice = st.selectbox(
-            "📅 키워드 방문 날짜",
-            custom_day_options,
-            help="특정 날짜에 꼭 가고 싶다면 일차를 선택하세요.",
-        )
-    with t3:
-        custom_time_options = ["상관없음 (자동)", "아침", "점심", "저녁", "야간"]
-        custom_time_choice = st.selectbox(
-            "⏰ 방문 시간대",
-            custom_time_options,
-            help="아침/점심/저녁/야간 중 원하는 시간대를 고르면 동선 순서에 반영됩니다.",
-        )
-    with t4:
-        allow_repeat_input = st.text_input(
-            "🍜 중복 허용 음식 (예: 라멘)",
-            value="",
-            placeholder="예: 라멘, 초밥",
-        )
-    st.caption("※ 기본 설정에서는 **규카츠·오니기리 등 동일 메뉴가 여러 날 겹치지 않게 자동 제외**되며, 위에 적은 음식만 중복 허용됩니다.")
+    allow_repeat_input = st.text_input(
+        "🍜 여러 날 중복 허용 음식 (쉼표 구분, 예: 라멘, 초밥)",
+        value="",
+        placeholder="예: 라멘, 초밥 (비워두면 체크한 날짜 외 중복 자동 제외)",
+    )
+
+    custom_option_inputs = []
+    for idx in range(st.session_state.custom_option_count):
+        with st.container(border=True):
+            oc1, oc2 = st.columns([2, 1])
+            with oc1:
+                kw_val = st.text_input(
+                    f"🎯 필수 키워드 #{idx+1} (예: 치이카와, 라멘, 지브리)",
+                    value="",
+                    key=f"custom_kw_{idx}",
+                    placeholder="예: 치이카와",
+                )
+            with oc2:
+                tm_val = st.selectbox(
+                    f"⏰ 시간대 #{idx+1}",
+                    TIME_SLOTS_OPTIONS,
+                    index=1,
+                    key=f"custom_time_{idx}",
+                )
+            st.caption("📅 방문 날짜 선택 (여러 날 중복 체크 가능)")
+            day_cols = st.columns(min(days, 6))
+            selected_days = []
+            for d_i in range(days):
+                with day_cols[d_i % len(day_cols)]:
+                    if st.checkbox(
+                        f"{d_i+1}일차",
+                        value=(d_i == 0 and idx == 0),
+                        key=f"custom_day_{idx}_{d_i}",
+                    ):
+                        selected_days.append(d_i)
+            custom_option_inputs.append({"kw": kw_val.strip(), "time": tm_val, "days": selected_days})
+
+    cb_add, cb_del, _ = st.columns([1, 1, 2])
+    with cb_add:
+        if st.button("➕ 옵션 추가", key="btn_add_custom_opt", use_container_width=True):
+            st.session_state.custom_option_count += 1
+            st.rerun()
+    with cb_del:
+        if st.button("➖ 옵션 제거", key="btn_del_custom_opt", disabled=(st.session_state.custom_option_count <= 1), use_container_width=True):
+            st.session_state.custom_option_count = max(1, st.session_state.custom_option_count - 1)
+            st.rerun()
 
     st.divider()
+    # ==========================================
+    # 4️⃣ 기념품샵 방문 옵션 (여러 날 / 날마다 위치 선택)
+    # ==========================================
     st.subheader("4️⃣ 기념품샵 방문 옵션 (동선 반영)")
-    s1, s2, s3 = st.columns([1, 1, 2])
-    with s1:
-        visit_souvenir = st.checkbox("🛍️ 기념품샵 들르기", value=False)
-    with s2:
-        souvenir_day_options = ["마지막 날 (추천)"] + [f"{d+1}일차" for d in range(days)]
-        souvenir_day_choice = st.selectbox(
-            "📅 방문 날짜",
-            souvenir_day_options,
-            disabled=not visit_souvenir,
-        )
-    with s3:
-        souvenir_name_input = st.text_input(
-            "🏪 원하는 기념품샵 이름 (비워두면 인기 기념품샵 자동 추천)",
-            value="",
-            placeholder="예: 돈키호테 도톤보리, 로프트, 칼디, 무인양품",
-            disabled=not visit_souvenir,
-        )
+    visit_souvenir = st.checkbox("🛍️ 기념품샵 들르기", value=False)
+    souvenir_option_inputs = []
+    if visit_souvenir:
+        for s_idx in range(st.session_state.souvenir_option_count):
+            with st.container(border=True):
+                sc1, sc2 = st.columns([1.2, 2])
+                with sc1:
+                    s_day_choice = st.selectbox(
+                        f"📅 기념품 #{s_idx+1} 날짜",
+                        [f"{d_i+1}일차" for d_i in range(days)],
+                        index=min(days - 1, s_idx),
+                        key=f"sv_day_{s_idx}",
+                    )
+                with sc2:
+                    s_name = st.text_input(
+                        f"🏪 기념품샵 #{s_idx+1} 이름 (비워두면 자동 추천)",
+                        value="",
+                        key=f"sv_name_{s_idx}",
+                        placeholder="예: 돈키호테 도톤보리, 로프트, 칼디, 무인양품",
+                    )
+                souvenir_option_inputs.append({
+                    "day": int(s_day_choice.replace("일차", "")) - 1,
+                    "name": s_name.strip(),
+                })
+
+        sb_add, sb_del, _ = st.columns([1, 1, 2])
+        with sb_add:
+            if st.button("➕ 기념품샵 추가", key="btn_add_sv_opt", use_container_width=True):
+                st.session_state.souvenir_option_count += 1
+                st.rerun()
+        with sb_del:
+            if st.button("➖ 기념품샵 제거", key="btn_del_sv_opt", disabled=(st.session_state.souvenir_option_count <= 1), use_container_width=True):
+                st.session_state.souvenir_option_count = max(1, st.session_state.souvenir_option_count - 1)
+                st.rerun()
 
     if st.button("🚀 맞춤 1안/2안/3안 동선 & 예산 분석", type="primary", use_container_width=True):
         if not dest_city:
@@ -806,37 +841,38 @@ with st.container(border=True):
                         st.error(f"데이터 수집 중 오류가 발생했습니다: {e}")
                         st.stop()
 
-            # 사용자 필수 키워드 실시간 검색 추가
-            custom_found = []
-            kw_list = [k.strip() for k in custom_kw_input.split(",") if k.strip()]
-            if kw_list:
-                with st.spinner(f"🔎 필수 키워드({', '.join(kw_list)}) 장소를 검색해 동선에 반영 중입니다..."):
-                    for kw in kw_list:
-                        custom_found.extend(fetch_custom_keyword_places(dest_city, kw))
-            # 기념품샵 검색 추가
-            souvenir_place = None
-            souvenir_target_day = None
-            if visit_souvenir:
-                sq = souvenir_name_input.strip() if souvenir_name_input.strip() else "기념품샵"
-                with st.spinner(f"🛍️ '{dest_city} {sq}' 기념품샵 위치를 검색해 동선에 반영 중입니다..."):
-                    s_results = fetch_custom_keyword_places(dest_city, sq)
-                    if s_results:
-                        souvenir_place = s_results[0]
-                        souvenir_place["is_souvenir"] = True
-                        souvenir_place["custom_kw"] = "기념품샵"
-                        if souvenir_day_choice == "마지막 날 (추천)":
-                            souvenir_target_day = days - 1
-                        else:
-                            souvenir_target_day = max(0, min(days - 1, int(souvenir_day_choice.replace("일차", "")) - 1))
+            # 다중 필수 옵션 검색
+            resolved_customs = []
+            for opt in custom_option_inputs:
+                if opt["kw"] and opt["days"]:
+                    with st.spinner(f"🔎 필수 키워드 '{opt['kw']}' 장소를 검색 중입니다..."):
+                        found = fetch_custom_keyword_places(dest_city, opt["kw"])
+                        if found:
+                            resolved_customs.append({
+                                "kw": opt["kw"],
+                                "time": opt["time"],
+                                "days": opt["days"],
+                                "places": found,
+                            })
 
-            st.session_state.souvenir_place = souvenir_place
-            st.session_state.souvenir_target_day = souvenir_target_day
-            if custom_day_choice == "자동 배치":
-                st.session_state.custom_target_day = None
-            else:
-                st.session_state.custom_target_day = max(0, min(days - 1, int(custom_day_choice.replace("일차", "")) - 1))
-            st.session_state.custom_target_time = custom_time_choice
-            st.session_state.custom_places = custom_found
+            # 다중 기념품샵 검색
+            resolved_souvenirs = []
+            if visit_souvenir:
+                for s_opt in souvenir_option_inputs:
+                    sq = s_opt["name"] if s_opt["name"] else "기념품샵"
+                    with st.spinner(f"🛍️ '{dest_city} {sq}' 위치를 검색 중입니다..."):
+                        s_res = fetch_custom_keyword_places(dest_city, sq)
+                        if s_res:
+                            sv_p = s_res[0]
+                            sv_p["is_souvenir"] = True
+                            sv_p["custom_kw"] = "기념품샵"
+                            resolved_souvenirs.append({
+                                "day": s_opt["day"],
+                                "place": sv_p,
+                            })
+
+            st.session_state.custom_items_resolved = resolved_customs
+            st.session_state.souvenir_items_resolved = resolved_souvenirs
             st.session_state.allow_repeat_kws = [k.strip() for k in allow_repeat_input.split(",") if k.strip()]
             st.session_state.active_city = dest_city
             st.session_state.excluded_places[dest_city] = []
@@ -852,14 +888,6 @@ if st.session_state.show_results and st.session_state.active_city:
     city = st.session_state.active_city
     city_df = df_all[df_all["city"] == city].copy()
 
-    # 사용자 검색 필수 장소 병합
-    if st.session_state.custom_places:
-        cdf = pd.DataFrame(st.session_state.custom_places)
-        cdf = cdf[cdf["city"] == city]
-        if not cdf.empty:
-            city_df["is_custom"] = False
-            city_df["custom_kw"] = ""
-            city_df = pd.concat([cdf, city_df], ignore_index=True).drop_duplicates(subset=["name"], keep="first")
     if "is_custom" not in city_df.columns:
         city_df["is_custom"] = False
         city_df["custom_kw"] = ""
@@ -874,8 +902,6 @@ if st.session_state.show_results and st.session_state.active_city:
     city_df["food_subcat"] = city_df.apply(lambda r: detect_food_subcategory(r["name"], r["cat"]) if r["simple_cat"] == "맛집" else "", axis=1)
 
     def group_priority(row):
-        if row.get("is_custom", False):
-            return -10
         sc, tag = row["simple_cat"], str(row["query_tag"])
         p = 0
         if group_type in ["여자 개인", "친구들(여자)", "커플"] and (sc == "카페" or "소품샵" in tag):
@@ -893,7 +919,6 @@ if st.session_state.show_results and st.session_state.active_city:
     visit_slots = [s for s in slots if "호텔" not in s]
     allow_repeat_kws = st.session_state.get("allow_repeat_kws", [])
 
-    # 입력받은 총 예산(전체 일정·전체 인원)을 일수(days)로 나누어 일일 예산과 정확히 일치시킴
     total_budget = int(total_budget_input)
     daily_budget = int(round(total_budget / max(1, days)))
     max_day_budget_pp = int(daily_budget // max(1, int(num_people)))
@@ -903,62 +928,44 @@ if st.session_state.show_results and st.session_state.active_city:
     if filtered_city_df.empty:
         filtered_city_df = city_df.copy()
 
+    # 기본 동선 생성 (커스텀 키워드 제외 상태로 먼저 만들어 중복 버그 방지)
     all_plans = {}
     for pk in PLAN_STYLES.keys():
         all_plans[pk] = build_plan_trip(filtered_city_df, days, visit_slots, pk, allow_repeat_kws, max_day_budget_pp=max_day_budget_pp)
 
-    # 필수 키워드(예: 치이카와 등)가 1안·2안·3안 모두에 최소 1곳씩 반드시 포함되도록 보장
-    if st.session_state.get("custom_places"):
-        c_df_all = pd.DataFrame(st.session_state.custom_places)
-        c_df_all = c_df_all[c_df_all["city"] == city]
-        if not c_df_all.empty and "custom_kw" in c_df_all.columns:
-            seen_kws = c_df_all["custom_kw"].dropna().unique().tolist()
-            for kw in seen_kws:
-                kw_best = c_df_all[c_df_all["custom_kw"] == kw].sort_values(by="score", ascending=False).iloc[0].to_dict()
-                kw_best["simple_cat"] = classify_simple_cat(kw_best.get("cat", ""), kw_best.get("query_tag", ""), kw_best.get("name", ""))
-                kw_best["food_subcat"] = detect_food_subcategory(kw_best.get("name", ""), kw_best.get("cat", "")) if kw_best["simple_cat"] == "맛집" else ""
-                c_time = st.session_state.get("custom_target_time", "상관없음 (자동)")
-                time_label = f" · {c_time}" if c_time != "상관없음 (자동)" else ""
-                kw_best["slot_name"] = f"필수 ({kw}{time_label})"
-                kw_best["is_custom"] = True
-                kw_best["custom_kw"] = kw
-                kw_best_df = pd.DataFrame([kw_best])
-                for pk in all_plans.keys():
-                    # 이미 다른 날짜에 들어가 있더라도 사용자가 특정 날짜/시간대를 지정했으면 제거 후 재삽입
-                    c_td = st.session_state.get("custom_target_day")
-                    for d_idx in range(len(all_plans[pk])):
-                        ch = all_plans[pk][d_idx]
-                        if not ch.empty and kw_best["name"] in ch["name"].values:
-                            if (c_td is not None and d_idx != c_td) or c_time != "상관없음 (자동)":
-                                all_plans[pk][d_idx] = ch[ch["name"] != kw_best["name"]].reset_index(drop=True)
-                    already_in = any(
-                        (not ch.empty) and (kw_best["name"] in ch["name"].values)
-                        for ch in all_plans[pk]
-                    )
-                    if not already_in:
-                        target_d = c_td if (c_td is not None and 0 <= c_td < days) else 0
-                        cur_chunk = all_plans[pk][target_d]
-                        if cur_chunk.empty:
-                            all_plans[pk][target_d] = kw_best_df.copy()
-                        else:
-                            if c_time == "아침":
-                                all_plans[pk][target_d] = pd.concat([kw_best_df, cur_chunk], ignore_index=True)
-                            elif c_time == "점심":
-                                mid = max(1, len(cur_chunk) // 3)
-                                all_plans[pk][target_d] = pd.concat([cur_chunk.iloc[:mid], kw_best_df, cur_chunk.iloc[mid:]], ignore_index=True)
-                            elif c_time == "저녁":
-                                mid = max(1, (len(cur_chunk) * 2) // 3)
-                                all_plans[pk][target_d] = pd.concat([cur_chunk.iloc[:mid], kw_best_df, cur_chunk.iloc[mid:]], ignore_index=True)
-                            elif c_time == "야간":
-                                all_plans[pk][target_d] = pd.concat([cur_chunk, kw_best_df], ignore_index=True)
-                            else:
-                                merged = pd.concat([cur_chunk, kw_best_df], ignore_index=True)
-                                all_plans[pk][target_d] = optimize_tsp_2opt(merged)
+    # 다중 필수 옵션: 사용자가 체크한 날짜·시간대에만 정확히 삽입 (3안 모두 반영)
+    resolved_customs = st.session_state.get("custom_items_resolved", [])
+    for opt in resolved_customs:
+        kw = opt["kw"]
+        c_time = opt["time"]
+        target_days = opt["days"]
+        places_pool = opt["places"]
+        if not places_pool:
+            continue
+        # 날짜가 여러 개면 풀에서 순환 선택(중복 허용 음식이면 각각 다른 곳 우선)
+        for p_idx, target_d in enumerate(target_days):
+            if not (0 <= target_d < days):
+                continue
+            chosen = dict(places_pool[p_idx % len(places_pool)])
+            chosen["simple_cat"] = classify_simple_cat(chosen.get("cat", ""), chosen.get("query_tag", ""), chosen.get("name", ""))
+            chosen["food_subcat"] = detect_food_subcategory(chosen.get("name", ""), chosen.get("cat", "")) if chosen["simple_cat"] == "맛집" else ""
+            chosen["slot_name"] = f"필수 ({kw} · {c_time})"
+            chosen["is_custom"] = True
+            chosen["custom_kw"] = kw
+            chosen_df = pd.DataFrame([chosen])
+            for pk in all_plans.keys():
+                cur_chunk = all_plans[pk][target_d]
+                if not cur_chunk.empty and chosen["name"] in cur_chunk["name"].values:
+                    continue
+                all_plans[pk][target_d] = insert_by_time(cur_chunk, chosen_df, c_time)
 
-    # 선택한 날짜에 기념품샵 강제 삽입 후 2-opt 최단동선 재정렬
-    sv_place = st.session_state.get("souvenir_place")
-    sv_day = st.session_state.get("souvenir_target_day")
-    if sv_place is not None and sv_day is not None and sv_place.get("city") == city and 0 <= sv_day < days:
+    # 다중 기념품샵: 각 날짜에 삽입 후 2-opt 최단동선 재정렬
+    resolved_souvenirs = st.session_state.get("souvenir_items_resolved", [])
+    for s_item in resolved_souvenirs:
+        sv_day = s_item["day"]
+        sv_place = s_item["place"]
+        if sv_place is None or not (0 <= sv_day < days) or sv_place.get("city") != city:
+            continue
         sv_row = dict(sv_place)
         sv_row["simple_cat"] = "관광지"
         sv_row["food_subcat"] = ""
@@ -973,7 +980,6 @@ if st.session_state.show_results and st.session_state.active_city:
             elif sv_place["name"] not in cur_chunk["name"].values:
                 merged = pd.concat([cur_chunk, sv_df], ignore_index=True)
                 merged = optimize_tsp_2opt(merged)
-                # 기념품샵 슬롯명 유지
                 merged["slot_name"] = [
                     "기념품 쇼핑" if r["name"] == sv_place["name"] else r["slot_name"]
                     for _, r in merged.iterrows()
@@ -981,7 +987,7 @@ if st.session_state.show_results and st.session_state.active_city:
                 all_plans[pk][sv_day] = merged
 
     st.markdown("---")
-    st.subheader(f"📊 {city} 최적화 루트 비교 ({group_type} {int(num_people)}명 · {intensity} · {hotel_move})")
+    st.subheader(f"📊 {city} 최적화 루트 비교 ({group_type} {int(num_people)}명 · {schedule_label} · {intensity})")
 
     if "plan_choice" not in st.session_state or st.session_state.plan_choice not in PLAN_STYLES:
         st.session_state.plan_choice = list(PLAN_STYLES.keys())[0]
@@ -991,7 +997,7 @@ if st.session_state.show_results and st.session_state.active_city:
     visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.replace("일차 보기", "")) - 1]
     active_buckets = all_plans[plan_choice]
 
-    # 추천 호텔 5곳 조회 (동선 시작/끝 기준)
+    # 추천 호텔 5곳 조회
     _non_empty = [c for c in active_buckets if not c.empty]
     _center_lat = float(pd.concat(_non_empty, ignore_index=True)["lat"].mean()) if _non_empty else float(city_df["lat"].mean())
     _center_lon = float(pd.concat(_non_empty, ignore_index=True)["lon"].mean()) if _non_empty else float(city_df["lon"].mean())
@@ -1043,17 +1049,10 @@ if st.session_state.show_results and st.session_state.active_city:
         day_summaries.append({"dist": d_dist, "min": d_min, "legs": legs, "food_pp": d_food_pp, "move_pp": d_cost, "local_total": d_local_total})
 
     rooms_needed = max(1, math.ceil(int(num_people) / 2))
-    hotel_per_night = HOTEL_TIERS[hotel_tier]["avg"]
-    total_hotel_cost = nights * rooms_needed * hotel_per_night
-    est_flight_pp = (120000 if "제주" in dest_city else 380000) * (3 if "비즈니스" in cabin_class else 1) if is_flight else 0
-    total_flight_cost = est_flight_pp * int(num_people)
     total_food_act = food_act_per_person * int(num_people)
     total_move_cost = (move_cost_per_person * int(num_people)) if transport_mode != "자차/렌트" else move_cost_per_person
-    local_total = total_food_act + total_move_cost  # 숙박·항공·기념품 제외 현지 총경비
-    local_per_person = int(round(local_total / max(1, int(num_people))))
-    grand_total = local_total + total_hotel_cost + total_flight_cost
+    local_total = total_food_act + total_move_cost
 
-    # 선택된 일차(전체 또는 N일차)에 맞춘 예산 · 이동거리 · 이동시간 표시
     m1, m2, m3, m4 = st.columns(4)
     if day_view == "전체 일차 보기":
         m1.metric("총 예산 (숙박·항공·기념품 제외)", f"{int(total_budget):,}원")
@@ -1116,13 +1115,12 @@ if st.session_state.show_results and st.session_state.active_city:
             if d < len(buckets) and not buckets[d].empty:
                 folium.PolyLine(list(zip(buckets[d]["lat"], buckets[d]["lon"])), color=col, weight=2.5, opacity=0.28, dash_array="6, 8", tooltip=f"{pk} · Day {d+1}").add_to(m)
 
-    # 날짜별 색상 범례 (안 내부에서 1일차·2일차·3일차 색깔 구분)
     day_legend_parts = [
         f"<span style='margin-right:10px;'><b style='color:{DAY_COLORS[d % len(DAY_COLORS)]};'>━━</b> {d+1}일차</span>"
         for d in visible_days
     ]
-    if st.session_state.get("custom_places"):
-        day_legend_parts.append("<span><b style='color:#f59e0b;'>★</b> 필수 키워드</span>")
+    if resolved_customs or resolved_souvenirs:
+        day_legend_parts.append("<span><b style='color:#f59e0b;'>★</b> 필수/기념품</span>")
     st.markdown(
         f"<div class='legend-box' style='margin-top:4px;margin-bottom:6px;'>{''.join(day_legend_parts)}</div>",
         unsafe_allow_html=True,
@@ -1237,6 +1235,7 @@ if st.session_state.show_results and st.session_state.active_city:
                     st.rerun()
                 else:
                     st.warning("제외할 장소를 하나 이상 체크해 주세요.")
+
     for d in visible_days:
         if d >= len(active_buckets) or active_buckets[d].empty:
             continue
