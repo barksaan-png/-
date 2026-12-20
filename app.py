@@ -933,14 +933,33 @@ with st.container(border=True):
         num_people = st.number_input("👤 총 인원수 (명)", min_value=1, max_value=30, value=GROUP_OPTIONS[group_type], step=1)
 
     i1, i2 = st.columns(2)
+    INTENSITY_LABELS = {
+        "기본": "기본 (하루 4~5곳 · 핵심 명소+식사 균형)",
+        "부지런": "부지런 (하루 6~7곳 · 오전부터 야간까지 알차게)",
+        "여유": "여유 (하루 3~4곳 · 늦은 시작+휴식 중심)",
+    }
     with i1:
-        intensity = st.selectbox("⏱️ 하루 일정 강도", ["기본", "부지런", "여유"])
+        intensity = st.selectbox(
+            "⏱️ 하루 일정 강도",
+            ["기본", "부지런", "여유"],
+            format_func=lambda k: INTENSITY_LABELS.get(k, k),
+        )
     with i2:
         transport_mode = st.selectbox("🚗 이동수단 (30분 이하는 도보)", TRANSPORT_OPTIONS)
 
     h1, h2, h3 = st.columns(3)
+    HOTEL_TIER_LABELS = {
+        "호텔 (30만원 이상)": "호텔 (30만원 이상 · 2인실 1박 약 30~45만원)",
+        "호텔 (30만원 이하)": "호텔 (30만원 이하 · 2인실 1박 약 12~25만원)",
+        "모텔": "모텔 (2인실 1박 약 6~10만원)",
+        "게스트하우스": "게스트하우스 (2인실/도미토리 1박 약 3~6만원)",
+    }
     with h1:
-        hotel_tier = st.selectbox("🏨 숙소 등급", list(HOTEL_TIERS.keys()))
+        hotel_tier = st.selectbox(
+            "🏨 숙소 등급 (2인실 1박 기준)",
+            list(HOTEL_TIERS.keys()),
+            format_func=lambda k: HOTEL_TIER_LABELS.get(k, k),
+        )
     with h2:
         hotel_move = st.selectbox("🔄 숙소 이동 옵션", ["고정 숙소 (연박)", "일차별 숙소 이동 (동선 최적화)"])
     with h3:
@@ -1556,7 +1575,12 @@ if st.session_state.show_results and st.session_state.active_city:
             c_day_lbl = f"{min(c_days_idx)+1}~{max(c_days_idx)+1}일차" if len(c_days_idx) > 1 else f"{c_days_idx[0]+1}일차"
 
             with st.container(border=True):
-                st.markdown(f"**🏨 [{c_nm}] 추천 숙소 TOP {len(c_hotels)}** &nbsp; <span style='color:#6b7280;font-size:12.5px;'>({c_day_lbl} · {c_ci} ~ {c_co})</span>", unsafe_allow_html=True)
+                _h_avg = HOTEL_TIERS.get(hotel_tier, {}).get("avg", 0)
+                st.markdown(
+                    f"**🏨 [{c_nm}] 추천 숙소 TOP {len(c_hotels)}** &nbsp; "
+                    f"<span style='color:#6b7280;font-size:12.5px;'>({c_day_lbl} · {c_ci} ~ {c_co} · 2인실 1박 예상 약 {_h_avg:,}원대)</span>",
+                    unsafe_allow_html=True,
+                )
                 for h_i, h_item in enumerate(c_hotels):
                     is_cur = (h_i == st.session_state.get(c_h_key, 0))
                     hc1, hc2, hc3 = st.columns([3, 1, 1])
