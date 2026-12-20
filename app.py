@@ -797,6 +797,8 @@ if "show_results" not in st.session_state:
     st.session_state.show_results = False
 if "active_city" not in st.session_state:
     st.session_state.active_city = None
+if "stopover_count" not in st.session_state:
+    st.session_state.stopover_count = 0
 if "custom_option_count" not in st.session_state:
     st.session_state.custom_option_count = 1
 if "souvenir_option_count" not in st.session_state:
@@ -817,12 +819,12 @@ df_all = load_data()
 saved_cities = sorted(df_all["city"].dropna().unique().tolist()) if not df_all.empty else []
 
 with st.container(border=True):
-    st.subheader("1️⃣ 출발지 · 목적지 & 일정")
+    st.subheader("1️⃣ 출발지 · 목적지(경유지) & 일정")
     r1c1, r1c2 = st.columns(2)
     with r1c1:
         origin_city = st.text_input("🛫 출발지", value="서울").strip()
     with r1c2:
-        dest_city = st.text_input("🛬 목적지 (여행 도시)", value=saved_cities[0] if saved_cities else "오사카").strip()
+        dest_city = st.text_input("🛬 주요 목적지 (첫 번째 도시)", value=saved_cities[0] if saved_cities else "오사카").strip()
 
     if saved_cities:
         st.caption(f"💾 저장된 도시: {', '.join(saved_cities)}")
@@ -833,18 +835,64 @@ with st.container(border=True):
     with d1c2:
         depart_time = st.time_input("🕘 출발 시간", value=datetime.time(9, 0))
     with d1c3:
-        end_date = st.date_input(
-            "📅 도착일",
+        first_leg_end_label = "📅 다음 도시 이동일" if st.session_state.stopover_count > 0 else "📅 복귀일"
+        first_end_date = st.date_input(
+            first_leg_end_label,
             value=max(start_date + datetime.timedelta(days=2), start_date),
             min_value=start_date,
         )
     with d1c4:
-        return_time = st.time_input("🕕 도착 시간", value=datetime.time(18, 0))
+        return_time = st.time_input("🕕 복귀 시간", value=datetime.time(18, 0))
+
+    stopover_inputs = []
+    prev_leg_end = first_end_date
+    for sv_i in range(st.session_state.stopover_count):
+        st.markdown(f"<div style='margin-top:6px;font-size:13px;font-weight:600;color:#4b5563;'>➕ 경유지 #{sv_i+1}</div>", unsafe_allow_html=True)
+        sc_c1, sc_c2, sc_c3 = st.columns([1.4, 1.1, 1.1])
+        with sc_c1:
+            sv_city = st.text_input(
+                f"🏙️ 경유지 #{sv_i+1} 도시",
+                value="교토" if sv_i == 0 else "",
+                key=f"stopover_city_{sv_i}",
+                placeholder="예: 교토, 고베, 유후인",
+            ).strip()
+        with sc_c2:
+            # 이전 구간의 복귀일(이동일)이 자동으로 다음 경유지의 출발일로 설정됨
+            sv_start = st.date_input(
+                f"📅 출발일 (자동 연동)",
+                value=prev_leg_end,
+                disabled=True,
+                key=f"stopover_start_{sv_i}",
+            )
+        with sc_c3:
+            is_last_stop = (sv_i == st.session_state.stopover_count - 1)
+            sv_end_label = "📅 최종 복귀일" if is_last_stop else "📅 다음 도시 이동일"
+            sv_end = st.date_input(
+                sv_end_label,
+                value=max(prev_leg_end + datetime.timedelta(days=1), prev_leg_end),
+                min_value=prev_leg_end,
+                key=f"stopover_end_{sv_i}",
+            )
+        stopover_inputs.append({"city": sv_city, "start": prev_leg_end, "end": sv_end})
+        prev_leg_end = sv_end
+
+    end_date = prev_leg_end
+    sb_add_c, sb_del_c, _ = st.columns([1.2, 1.2, 2])
+    with sb_add_c:
+        if st.button("➕ 경유지 추가", key="btn_add_stopover", use_container_width=True):
+            st.session_state.stopover_count += 1
+            st.rerun()
+    with sb_del_c:
+        if st.button("➖ 경유지 제거", key="btn_del_stopover", disabled=(st.session_state.stopover_count <= 0), use_container_width=True):
+            st.session_state.stopover_count = max(0, st.session_state.stopover_count - 1)
+            st.rerun()
 
     nights = max(0, (end_date - start_date).days)
     days = nights + 1
     schedule_label = "당일치기 (0박 1일)" if nights == 0 else f"{nights}박 {days}일"
-    st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 도착)")
+    route_cities = [dest_city] + [s["city"] for s in stopover_inputs if s["city"]]
+    route_summary = " → ".join([origin_city] + route_cities + [origin_city])
+    st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** | **{route_summary}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 복귀)")
 
     is_flight = needs_flight(origin_city, dest_city)
     cabin_class = "이코노미"
