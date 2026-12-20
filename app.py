@@ -506,9 +506,12 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
         if slot in ["점심", "저녁"]:
             r = pick_one(food_pool, anchor, check_food_dup=True)
             if r is None:
-                r = pick_one(food_or_market, anchor, check_food_dup=True)
+                # 미방문 맛집이 부족해도 관광지/카페로 대체하지 않고, 맛집 풀에서만 다시 선정
+                all_food_pool = pool_df[pool_df["simple_cat"] == "맛집"].copy() if "simple_cat" in pool_df.columns else pd.DataFrame()
+                if not all_food_pool.empty:
+                    r = pick_one(all_food_pool, anchor, check_food_dup=False, allow_over_budget=True)
             if r is None:
-                r = pick_one(avail, anchor, check_food_dup=True)
+                r = pick_one(food_or_market, anchor, check_food_dup=False, allow_over_budget=True)
         elif "오전" in slot or "오후" in slot:
             r = pick_one(tour_pool, anchor)
             if r is None:
@@ -576,11 +579,14 @@ def ensure_lunch_and_dinner(day_df, pool_df, allow_repeat_kws=None):
         food_pool = pool_df.copy()
 
     def _pick_meal_row(target_slot):
+        # 점심/저녁은 반드시 식사류(맛집)에서만 선택
         cand = food_pool[~food_pool["name"].astype(str).isin(used_names)]
         if cand.empty:
-            cand = pool_df[~pool_df["name"].astype(str).isin(used_names)]
-        if cand.empty:
             cand = food_pool
+        if cand.empty:
+            # 혹시 food_pool 자체가 비어있다면 식당 키워드 포함 항목 우선
+            _meal_kw = pool_df["name"].astype(str).str.contains("식당|맛집|라멘|스시|초밥|우동|소바|규카츠|돈카츠|야키니쿠|이자카야|덮밥|카레|파스타|피자|스테이크|함바그|버거|시장", regex=True)
+            cand = pool_df[_meal_kw] if _meal_kw.any() else pool_df
         row = cand.sort_values(by=["score", "rating"], ascending=[False, False]).iloc[0].copy()
         row["slot_name"] = target_slot
         row["is_custom"] = False
@@ -1955,12 +1961,12 @@ if st.session_state.show_results and st.session_state.active_city:
 
             if nights > 0:
                 end_move = ""
-                if selected_hotel is not None and len(ds["legs"]) > len(chunk):
+                if d_hotel is not None and len(ds["legs"]) > len(chunk):
                     lm_e, lmode_e, _ = ds["legs"][-1]
                     end_move = f" · {lmode_e} 약 {lm_e}분"
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display} 복귀</b> <span style='color:#6b7280;font-size:12px;'>(오늘 숙소{end_move})</span></div></div>", unsafe_allow_html=True)
-                if selected_hotel is not None:
-                    gmap_pts.append(urllib.parse.quote(f"{h_display} {city}"))
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display} 복귀</b> <span style='color:#6b7280;font-size:12px;'>({_day_city} 숙소{end_move})</span></div></div>", unsafe_allow_html=True)
+                if d_hotel is not None:
+                    gmap_pts.append(urllib.parse.quote(f"{h_display} {_day_city}"))
 
             st.caption(f"{transport_mode} 기준 약 **{ds['dist']:.1f}km · {ds['min']}분** (2-opt 최단동선 최적화 적용)")
             if gmap_pts:
@@ -1973,7 +1979,7 @@ if st.session_state.show_results and st.session_state.active_city:
                 move_badge = f"<span class='badge badge-move'>{lmode} {lm}분</span>" if i > 0 else ""
                 custom_badge = f"<span class='badge badge-cat-custom'>🎯 {row.get('custom_kw', '필수')}</span>" if row.get("is_custom", False) else ""
                 subcat_badge = f"<span class='badge badge-cat-food'>{row['food_subcat']}</span>" if row.get("food_subcat") and row["food_subcat"] != "기타 음식" else ""
-                desc_text = make_rich_description(row, city)
+                desc_text = make_rich_description(row, _day_city)
                 _badge_bg = "#c2185b" if row.get("is_custom", False) else DAY_COLORS[d % len(DAY_COLORS)]
                 _star_card = "<span style='color:#f59e0b;font-weight:700;'>★ </span>" if row.get("is_custom", False) else ""
                 card_html = (
@@ -1990,11 +1996,86 @@ if st.session_state.show_results and st.session_state.active_city:
                 st.markdown(card_html, unsafe_allow_html=True)
 
                 bc1, bc2 = st.columns(2)
-                q_place = urllib.parse.quote(f"{row['name']} {city}")
+                q_place = urllib.parse.quote(f"{row['name']} {_day_city}")
                 with bc1:
                     st.link_button("구글맵에서 보기 ↗", f"https://www.google.com/maps/search/?api=1&query={q_place}", use_container_width=True)
                 with bc2:
                     st.link_button("구글 검색 ↗", f"https://www.google.com/search?q={q_place}", use_container_width=True)
+
+    st.divider()
+    st.subheader("📄 동선 일정표 PDF 저장")
+    # 한글 깨짐 없이 어떤 브라우저에서도 깔끔하게 PDF로 저장할 수 있는 인쇄용 HTML 생성
+    _pdf_days_html = []
+    for _pd_i in range(days):
+        if _pd_i >= len(active_buckets) or active_buckets[_pd_i].empty:
+            continue
+        _p_chunk = active_buckets[_pd_i]
+        _p_date = start_date + datetime.timedelta(days=_pd_i)
+        _p_wd = ["월", "화", "수", "목", "금", "토", "일"][_p_date.weekday()]
+        _p_city = day_cities_map[_pd_i] if _pd_i < len(day_cities_map) else city
+        _p_hotel = selected_hotel_by_city.get(_p_city)
+        _p_h_name = _p_hotel["name"] if _p_hotel is not None else hotel_tier
+        _p_mv = (_pd_i > 0 and _pd_i < len(day_cities_map) and day_cities_map[_pd_i] != day_cities_map[_pd_i - 1])
+        _p_mv_tag = f" [이동: {day_cities_map[_pd_i-1]} → {_p_city}]" if _p_mv else ""
+        _rows_html = []
+        for _pi, (_, _pr) in enumerate(_p_chunk.iterrows(), 1):
+            _rows_html.append(
+                f"<tr>"
+                f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:center;'>{_pi}</td>"
+                f"<td style='padding:6px 8px;border:1px solid #ddd;'><b>{_pr['name']}</b></td>"
+                f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:center;'>{_pr['simple_cat']}</td>"
+                f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:center;'>{_pr['slot_name']}</td>"
+                f"<td style='padding:6px 8px;border:1px solid #ddd;text-align:right;'>약 {int(_pr['cost']):,}원</td>"
+                f"</tr>"
+            )
+        _pdf_days_html.append(
+            f"<div style='margin-bottom:20px;page-break-inside:avoid;'>"
+            f"<h3 style='margin:0 0 6px 0;color:#4c1d95;'>{_pd_i+1}일차 · {_p_date.month}/{_p_date.day}({_p_wd}) {_p_city}{_p_mv_tag}</h3>"
+            f"<div style='font-size:12px;color:#555;margin-bottom:6px;'>숙소: {_p_h_name}</div>"
+            f"<table style='width:100%;border-collapse:collapse;font-size:12.5px;'>"
+            f"<thead><tr style='background:#f3f4f6;'>"
+            f"<th style='padding:6px;border:1px solid #ddd;width:40px;'>순서</th>"
+            f"<th style='padding:6px;border:1px solid #ddd;'>장소</th>"
+            f"<th style='padding:6px;border:1px solid #ddd;width:70px;'>분류</th>"
+            f"<th style='padding:6px;border:1px solid #ddd;width:130px;'>시간대</th>"
+            f"<th style='padding:6px;border:1px solid #ddd;width:95px;'>1인 예상</th>"
+            f"</tr></thead><tbody>{''.join(_rows_html)}</tbody></table></div>"
+        )
+
+    _pdf_html_doc = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>{route_summary} 여행 일정표</title>
+<style>
+body {{ font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; color: #111827; padding: 20px; line-height: 1.5; }}
+h1 {{ font-size: 20px; margin-bottom: 4px; }}
+.meta {{ font-size: 13px; color: #4b5563; margin-bottom: 16px; border-bottom: 2px solid #6b4ce6; padding-bottom: 10px; }}
+.no-print {{ margin-bottom: 14px; }}
+@media print {{ .no-print {{ display: none; }} body {{ padding: 0; }} }}
+</style>
+</head>
+<body>
+<div class="no-print">
+  <button onclick="window.print()" style="background:#6b4ce6;color:#fff;border:none;padding:10px 18px;border-radius:8px;font-weight:700;cursor:pointer;">🖨️ 지금 PDF로 저장 / 인쇄</button>
+</div>
+<h1>✈️ {route_summary} 여행 일정표</h1>
+<div class="meta">
+  일정: {schedule_label} ({start_date} ~ {end_date}) | 인원: {group_type} {int(num_people)}명 | 선택안: {plan_choice}<br>
+  예상 현지 예산: 약 {local_total:,}원 (인당 약 {_pp_total:,}원) · 숙박/항공/고속철도/기념품 비용 제외
+</div>
+{''.join(_pdf_days_html)}
+</body>
+</html>"""
+
+    st.download_button(
+        label="📥 동선 일정표 다운로드 (브라우저에서 열기 → PDF로 저장)",
+        data=_pdf_html_doc.encode("utf-8"),
+        file_name=f"travel_plan_{start_date}.html",
+        mime="text/html",
+        use_container_width=True,
+    )
+    st.caption("※ 내려받은 파일을 열어 상단의 **'지금 PDF로 저장 / 인쇄'** 버튼을 누르시면 한글 깨짐 없이 깔끔한 PDF로 저장됩니다.")
 
     st.divider()
     st.link_button("🧳 여행 필수 준비물 특가 보러가기 (쿠팡)", PARTNER_IDS["coupang_link"], use_container_width=True)
