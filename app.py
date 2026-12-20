@@ -546,6 +546,58 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
     used_food_subcats.update(local_food_subcats)
     return day_df
 
+def ensure_lunch_and_dinner(day_df, pool_df, allow_repeat_kws=None):
+    """놀이공원 등 오전/점심/오후 내부 식사 해결 예외를 제외하고, 점심·저녁 식사가 반드시 포함되도록 보장"""
+    if pool_df is None or pool_df.empty:
+        return day_df
+
+    df_out = day_df.copy() if not day_df.empty else pd.DataFrame()
+    if df_out.empty:
+        return df_out
+
+    # 커스텀 필수 일정이 해당 식사 시간대를 커버하는지 확인 (예: 놀이공원 오전/점심/오후 -> 점심 내부 해결)
+    slot_texts = df_out["slot_name"].astype(str).tolist() if "slot_name" in df_out.columns else []
+    custom_mask = df_out["is_custom"].fillna(False).astype(bool) if "is_custom" in df_out.columns else pd.Series([False] * len(df_out))
+    custom_slots = " ".join(df_out.loc[custom_mask, "slot_name"].astype(str).tolist())
+
+    lunch_covered = (
+        ("점심" in custom_slots)
+        or ("오전" in custom_slots and "오후" in custom_slots)
+        or any("점심" in s for s in slot_texts)
+    )
+    dinner_covered = (
+        ("저녁" in custom_slots)
+        or any("저녁" in s for s in slot_texts)
+    )
+
+    used_names = set(df_out["name"].astype(str).tolist())
+    food_pool = pool_df[pool_df["simple_cat"] == "맛집"].copy() if "simple_cat" in pool_df.columns else pool_df.copy()
+    if food_pool.empty:
+        food_pool = pool_df.copy()
+
+    def _pick_meal_row(target_slot):
+        cand = food_pool[~food_pool["name"].astype(str).isin(used_names)]
+        if cand.empty:
+            cand = pool_df[~pool_df["name"].astype(str).isin(used_names)]
+        if cand.empty:
+            cand = food_pool
+        row = cand.sort_values(by=["score", "rating"], ascending=[False, False]).iloc[0].copy()
+        row["slot_name"] = target_slot
+        row["is_custom"] = False
+        row["custom_kw"] = ""
+        used_names.add(str(row["name"]))
+        return pd.DataFrame([row])
+
+    if not lunch_covered:
+        lunch_row = _pick_meal_row("점심")
+        df_out = insert_by_time(df_out, lunch_row, ["점심"])
+
+    if not dinner_covered:
+        dinner_row = _pick_meal_row("저녁")
+        df_out = insert_by_time(df_out, dinner_row, ["저녁"])
+
+    return df_out.reset_index(drop=True)
+
 def build_plan_trip(city_df, days, visit_slots, mode_key, allow_repeat_keywords, max_day_budget_pp=None):
     used = set()
     used_food_subcats = set()
@@ -1009,6 +1061,27 @@ with st.container(border=True):
     route_cities = [dest_city] + [s["city"] for s in stopover_inputs if s["city"]]
     return_origin_city = route_cities[-1] if route_cities else dest_city
     route_summary = " → ".join([origin_city] + route_cities + [return_airport_city])
+
+    # 입력 화면(옵션/기념품샵 날짜 선택)에서도 이동일 표시용 일차별 도시 미리 계산
+    _preview_segments = [{"city": dest_city, "start": start_date, "end": first_end_date}]
+    for _sv in stopover_inputs:
+        if _sv["city"]:
+            _preview_segments.append({"city": _sv["city"], "start": _sv["start"], "end": _sv["end"]})
+    preview_day_cities = []
+    for _di in range(days):
+        _dt = start_date + datetime.timedelta(days=_di)
+        _ac = dest_city
+        for _seg in _preview_segments:
+            if _seg["start"] <= _dt <= _seg["end"]:
+                _ac = _seg["city"]
+        preview_day_cities.append(_ac)
+
+    def _day_label_with_move(d_idx, c_map=None, suffix=""):
+        cm = c_map if c_map is not None else preview_day_cities
+        base = f"{d_idx+1}일차{suffix}"
+        if d_idx > 0 and d_idx < len(cm) and cm[d_idx] and cm[d_idx] != cm[d_idx - 1]:
+            return f"{base} ({cm[d_idx]} 이동)"
+        return base
     st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** | **{route_summary}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 복귀)")
 
     is_flight = needs_flight(origin_city, dest_city)
@@ -1103,7 +1176,7 @@ with st.container(border=True):
             for d_i in range(days):
                 with day_cols[d_i % len(day_cols)]:
                     if st.checkbox(
-                        f"{d_i+1}일차",
+                        _day_label_with_move(d_i),
                         value=(d_i == 0 and idx == 0),
                         key=f"custom_day_{idx}_{d_i}",
                     ):
@@ -1134,7 +1207,7 @@ with st.container(border=True):
                 with sc1:
                     s_day_choice = st.selectbox(
                         f"📅 기념품 #{s_idx+1} 날짜",
-                        [f"{d_i+1}일차" for d_i in range(days)],
+                        [_day_label_with_move(d_i) for d_i in range(days)],
                         index=min(days - 1, s_idx),
                         key=f"sv_day_{s_idx}",
                     )
@@ -1146,7 +1219,7 @@ with st.container(border=True):
                         placeholder="예: 돈키호테 도톤보리, 로프트, 칼디, 무인양품",
                     )
                 souvenir_option_inputs.append({
-                    "day": int(s_day_choice.replace("일차", "")) - 1,
+                    "day": int(s_day_choice.split("일차")[0]) - 1,
                     "name": s_name.strip(),
                 })
 
@@ -1412,6 +1485,14 @@ if st.session_state.show_results and st.session_state.active_city:
                 ]
                 all_plans[pk][sv_day] = merged
 
+    # 점심/저녁 식사 누락 방지 (놀이공원 등 오전/점심/오후 내부 식사 해결 제외)
+    for pk in all_plans.keys():
+        for d_idx in range(days):
+            d_city = day_cities_map[d_idx] if d_idx < len(day_cities_map) else city
+            d_pool = city_dfs.get(d_city, filtered_city_df)
+            if d_idx < len(all_plans[pk]) and not all_plans[pk][d_idx].empty:
+                all_plans[pk][d_idx] = ensure_lunch_and_dinner(all_plans[pk][d_idx], d_pool, allow_repeat_kws)
+
     st.markdown("---")
     st.subheader(f"📊 {city} 최적화 루트 비교 ({group_type} {int(num_people)}명 · {schedule_label} · {intensity})")
 
@@ -1419,8 +1500,9 @@ if st.session_state.show_results and st.session_state.active_city:
         st.session_state.plan_choice = list(PLAN_STYLES.keys())[0]
     plan_choice = st.session_state.plan_choice
 
-    day_view = st.radio("📅 일차 필터 (예산 · 이동거리 · 이동시간 연동)", ["전체 일차 보기"] + [f"{d+1}일차 보기" for d in range(days)], horizontal=True)
-    visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.replace("일차 보기", "")) - 1]
+    _day_view_opts = ["전체 일차 보기"] + [_day_label_with_move(d, day_cities_map, suffix=" 보기") for d in range(days)]
+    day_view = st.radio("📅 일차 필터 (예산 · 이동거리 · 이동시간 연동)", _day_view_opts, horizontal=True)
+    visible_days = list(range(days)) if day_view == "전체 일차 보기" else [int(day_view.split("일차")[0]) - 1]
     active_buckets = all_plans[plan_choice]
 
     # 지역(도시)별 추천 호텔 TOP 5 조회 (경유지가 생기면 연박 설정이어도 도시별로 호텔 분리)
