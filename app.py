@@ -105,6 +105,9 @@ QUERY_TEMPLATES = [
     "{city} 상점가",
     "{city} 야경 전망대",
     "{city} 관광지",
+    "{city} 공원 명소",
+    "{city} 이자카야 야시장",
+    "{city} 쇼핑몰 백화점",
 ]
 
 FLIGHT_DEST_KEYWORDS = [
@@ -240,6 +243,61 @@ def optimize_tsp_2opt(df_day):
                     order[i : j + 1] = reversed(order[i : j + 1])
                     improved = True
     return pts.iloc[order].reset_index(drop=True)
+
+INTERCITY_TRANSIT_GUIDE = {
+    ("서울", "인천공항"): [
+        "공항철도(AREX 직통): 서울역 → 인천공항 약 43분",
+        "공항 리무진버스: 시내 주요 거점 → 인천공항 약 60~80분",
+    ],
+    ("오사카", "교토"): [
+        "JR 신쾌속: 오사카역 → 교토역 약 30분",
+        "한큐전철(특급): 우메다 → 가와라마치 약 45분",
+    ],
+    ("교토", "오사카"): [
+        "JR 신쾌속: 교토역 → 오사카역 약 30분",
+        "한큐전철(특급): 가와라마치 → 우메다 약 45분",
+    ],
+    ("오사카", "고베"): [
+        "JR 신쾌속: 오사카역 → 산노미야 약 22분",
+        "한신/한큐전철: 우메다 → 산노미야 약 30분",
+    ],
+    ("오사카", "후쿠오카"): [
+        "산요 신칸센(노조미): 신오사카 → 하카타 약 2시간 45분",
+        "국내선 항공: 간사이/이타미 → 후쿠오카 약 1시간 15분",
+    ],
+    ("교토", "후쿠오카"): [
+        "신칸센(노조미): 교토 → 하카타 약 2시간 45분",
+        "JR+항공: 교토 → 간사이/이타미(약 1시간 20분) → 후쿠오카(약 1시간 15분)",
+    ],
+    ("오사카", "도쿄"): [
+        "도카이도 신칸센(노조미): 신오사카 → 도쿄 약 2시간 30분",
+        "국내선 항공: 간사이/이타미 → 하네다/나리타 약 1시간 15분",
+    ],
+    ("교토", "도쿄"): [
+        "도카이도 신칸센(노조미): 교토 → 도쿄 약 2시간 15분",
+        "고속버스(야간): 교토 → 신주쿠/도쿄 약 7~8시간",
+    ],
+    ("후쿠오카", "유후인"): [
+        "JR 특급(유후인노모리): 하카타 → 유후인 약 2시간 15분",
+        "고속버스: 하카타/텐진 → 유후인 약 2시간",
+    ],
+    ("후쿠오카", "벳푸"): [
+        "JR 특급(소닉): 하카타 → 벳푸 약 2시간",
+        "고속버스: 하카타/텐진 → 벳푸 약 2시간 30분",
+    ],
+}
+
+def get_intercity_transit_options(city_from, city_to):
+    f, t = str(city_from).strip(), str(city_to).strip()
+    if (f, t) in INTERCITY_TRANSIT_GUIDE:
+        return INTERCITY_TRANSIT_GUIDE[(f, t)]
+    for (k1, k2), opts in INTERCITY_TRANSIT_GUIDE.items():
+        if k1 in f and k2 in t:
+            return opts
+    return [
+        f"기차/신칸센·고속열차: {f} → {t} (구간에 따라 약 30분~2시간 30분)",
+        f"고속버스/택시·국내선: {f} → {t} (교통 상황에 따라 약 1시간~3시간)",
+    ]
 
 def estimate_leg(dist_km, transport_mode):
     walk_min = dist_km / 4.2 * 60.0
@@ -412,9 +470,11 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
         if max_day_budget_pp is not None and not allow_over_budget and not c.empty:
             remain = max_day_budget_pp - spent_pp[0]
             within = c[c["cost"] <= remain]
-            if within.empty:
-                return None
-            c = within
+            if not within.empty:
+                c = within
+            else:
+                # 예산 초과 시에도 일정이 비지 않도록 가장 저렴한 후보(3점대 포함)로 폴백
+                c = c.sort_values(by=["cost", "score"], ascending=[True, False])
         if c.empty:
             return None
         if optimize_mode == "distance" and anchor is not None:
@@ -459,6 +519,19 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
             r = pick_one(avail[avail["simple_cat"].isin(["관광지", "맛집", "카페"])], anchor, check_food_dup=True)
             if r is None:
                 r = pick_one(avail, anchor)
+        # 미방문 장소가 소진된 경우(장기 체류 등), 3점대 이하 포함 전체 풀에서 재선정하여 빈 일정 방지
+        if r is None and not pool_df.empty:
+            fallback_pool = pool_df[~pool_df["name"].isin(local_used)].copy()
+            if not fallback_pool.empty:
+                if optimize_mode == "distance" and anchor is not None:
+                    fallback_pool = fallback_pool.assign(
+                        _d=fallback_pool.apply(lambda x: haversine_km(anchor[0], anchor[1], x["lat"], x["lon"]), axis=1)
+                    ).sort_values(by=["_d", "score"], ascending=[True, False])
+                else:
+                    fallback_pool = fallback_pool.sort_values(by=["score", "rating"], ascending=[False, False])
+                r = fallback_pool.iloc[0].copy()
+                local_used.add(r["name"])
+                spent_pp[0] += int(r["cost"])
         if r is not None:
             picked_rows.append(r)
             anchor = (r["lat"], r["lon"])
@@ -755,7 +828,7 @@ def fetch_and_save_city(city_name):
     new_count = 0
     for tpl in QUERY_TEMPLATES:
         q = tpl.format(city=city_name)
-        res = requests.post(url, headers=headers, json={"textQuery": q, "languageCode": "ko", "maxResultCount": 12}, timeout=15)
+        res = requests.post(url, headers=headers, json={"textQuery": q, "languageCode": "ko", "maxResultCount": 20}, timeout=15)
         if not res.ok:
             st.error(f"구글 API 상세 오류 ({q}): {res.text}")
             res.raise_for_status()
@@ -1666,14 +1739,25 @@ if st.session_state.show_results and st.session_state.active_city:
             d_hotel = selected_hotel_by_city.get(_day_city)
             h_display = d_hotel["name"] if d_hotel is not None else hotel_tier
             gmap_pts = []
+            if d == 0 and is_flight:
+                _ap_opts = get_intercity_transit_options("서울", "인천공항") if "서울" in origin_city else [
+                    f"공항 리무진/KTX: {origin_city} → 출발 공항 (약 1~2시간)",
+                    f"자가용/택시: {origin_city} → 출발 공항 (교통 상황에 따라 약 40~90분)",
+                ]
+                _ap_txt = " / ".join(_ap_opts)
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#4f46e5;'>공</div><div><b>{origin_city} → 인천공항 이동</b> <span style='color:#6b7280;font-size:12px;'>({_ap_txt})</span></div></div>", unsafe_allow_html=True)
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>비</div><div><b>항공 출발 ({depart_time.strftime('%H:%M')} · {origin_city} → {_day_city})</b> <span style='color:#6b7280;font-size:12px;'>(도착 후 숙소 짐 보관 · 일정 시작)</span></div></div>", unsafe_allow_html=True)
             if _is_move_day:
                 _prev_hotel = selected_hotel_by_city.get(_prev_city)
                 _prev_h_name = _prev_hotel["name"] if _prev_hotel is not None else f"{_prev_city} 숙소"
-                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0f766e;'>출</div><div><b>{_prev_h_name} 체크아웃 & 출발</b> <span style='color:#6b7280;font-size:12px;'>({_mv_time_str} · {_prev_city} → {_day_city} 지역 이동)</span></div></div>", unsafe_allow_html=True)
+                _tr_opts = get_intercity_transit_options(_prev_city, _day_city)
+                _tr_txt = " / ".join(_tr_opts)
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0f766e;'>출</div><div><b>{_prev_h_name} 체크아웃 & 출발</b> <span style='color:#6b7280;font-size:12px;'>({_mv_time_str} · {_prev_city} → {_day_city} 이동)</span></div></div>", unsafe_allow_html=True)
+                st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#6366f1;'>교</div><div><b>지역 이동 추천 교통편</b> <span style='color:#6b7280;font-size:12px;'>({_tr_txt})</span></div></div>", unsafe_allow_html=True)
                 st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#d97706;'>짐</div><div><b>{h_display} 짐 맡기기 (얼리 드롭)</b> <span style='color:#6b7280;font-size:12px;'>({_day_city} 도착 후 점심 전·후 짐 보관 → 오후 일정 시작)</span></div></div>", unsafe_allow_html=True)
                 if d_hotel is not None:
                     gmap_pts.append(urllib.parse.quote(f"{h_display} {_day_city}"))
-            elif nights > 0:
+            elif nights > 0 and not (d == 0 and is_flight):
                 st.markdown(f"<div class='route-row'><div class='route-dot' style='background:#0284c7;'>숙</div><div><b>{h_display}</b> <span style='color:#6b7280;font-size:12px;'>({_day_city} 출발 숙소 · {slots[0]})</span></div></div>", unsafe_allow_html=True)
                 if d_hotel is not None:
                     gmap_pts.append(urllib.parse.quote(f"{h_display} {_day_city}"))
