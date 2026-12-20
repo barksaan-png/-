@@ -543,7 +543,7 @@ def _to_airport_code(city_name):
             return v
     return c
 
-def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_time, guests, cabin_class):
+def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_time, guests, cabin_class, ret_origin=None):
     """출발 시간/복귀 시간에 맞춘 가는 편 3편 + 오는 편 3편 추천 및 예약 링크 생성"""
     trip_cabin = "b" if "비즈니스" in cabin_class else "y"
     cabin_en = "Business" if "비즈니스" in cabin_class else "Economy"
@@ -564,8 +564,10 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         else ["대한항공/아시아나", "티웨이/진에어", "현지 국적기"]
     )
 
+    ret_city = ret_origin if ret_origin else dest
     o_code = _to_airport_code(origin)
     d_code = _to_airport_code(dest)
+    r_code = _to_airport_code(ret_city)
     trip_out_url = (
         f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(o_code)}"
         f"&acity={urllib.parse.quote(d_code)}&ddate={d1}&rdate={d2}"
@@ -573,14 +575,14 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         f"&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"
     )
     trip_ret_url = (
-        f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(d_code)}"
+        f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(r_code)}"
         f"&acity={urllib.parse.quote(o_code)}&ddate={d2}"
         f"&triptype=ow&class={trip_cabin}&quantity={guests}"
         f"&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"
     )
     agoda_url = f"https://www.agoda.com/ko-kr/flights?cid={PARTNER_IDS['agoda_cid']}"
     q_out = urllib.parse.quote(f"Flights from {origin} to {dest} on {d1} returning {d2} {cabin_en} {guests} adults")
-    q_ret = urllib.parse.quote(f"Flights from {dest} to {origin} on {d2} {cabin_en} {guests} adults")
+    q_ret = urllib.parse.quote(f"Flights from {ret_city} to {origin} on {d2} {cabin_en} {guests} adults")
 
     outbound = []
     for idx, (off, tag) in enumerate(zip(outbound_offsets, outbound_tags)):
@@ -599,7 +601,7 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         e_min = s_min + dur
         inbound.append({
             "label": f"{idx+1}편 · {_fmt_hhmm(s_min)} 출발 → {_fmt_hhmm(e_min)} 도착",
-            "desc": f"{dest} → {origin} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
+            "desc": f"{ret_city} → {origin} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
             "url": trip_ret_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_ret}",
             "agoda_url": agoda_url,
         })
@@ -848,7 +850,7 @@ with st.container(border=True):
     prev_leg_end = first_end_date
     for sv_i in range(st.session_state.stopover_count):
         st.markdown(f"<div style='margin-top:6px;font-size:13px;font-weight:600;color:#4b5563;'>➕ 경유지 #{sv_i+1}</div>", unsafe_allow_html=True)
-        sc_c1, sc_c2, sc_c3 = st.columns([1.4, 1.1, 1.1])
+        sc_c1, sc_c2, sc_c3, sc_c4 = st.columns([1.3, 1.1, 0.9, 1.1])
         with sc_c1:
             sv_city = st.text_input(
                 f"🏙️ 경유지 #{sv_i+1} 도시",
@@ -865,6 +867,12 @@ with st.container(border=True):
                 key=f"stopover_start_{sv_i}",
             )
         with sc_c3:
+            sv_time = st.time_input(
+                f"🕙 출발 시간",
+                value=datetime.time(10, 0),
+                key=f"stopover_time_{sv_i}",
+            )
+        with sc_c4:
             is_last_stop = (sv_i == st.session_state.stopover_count - 1)
             sv_end_label = "📅 최종 복귀일" if is_last_stop else "📅 다음 도시 이동일"
             sv_end = st.date_input(
@@ -873,7 +881,7 @@ with st.container(border=True):
                 min_value=prev_leg_end,
                 key=f"stopover_end_{sv_i}",
             )
-        stopover_inputs.append({"city": sv_city, "start": prev_leg_end, "end": sv_end})
+        stopover_inputs.append({"city": sv_city, "start": prev_leg_end, "time": sv_time, "end": sv_end})
         prev_leg_end = sv_end
 
     end_date = prev_leg_end
@@ -891,6 +899,7 @@ with st.container(border=True):
     days = nights + 1
     schedule_label = "당일치기 (0박 1일)" if nights == 0 else f"{nights}박 {days}일"
     route_cities = [dest_city] + [s["city"] for s in stopover_inputs if s["city"]]
+    return_origin_city = route_cities[-1] if route_cities else dest_city
     route_summary = " → ".join([origin_city] + route_cities + [origin_city])
     st.info(f"🗓️ 자동 계산 일정: **{schedule_label}** | **{route_summary}** ({start_date} {depart_time.strftime('%H:%M')} 출발 → {end_date} {return_time.strftime('%H:%M')} 복귀)")
 
@@ -1361,9 +1370,10 @@ if st.session_state.show_results and st.session_state.active_city:
         st.caption("※ 숙박비, 항공권, 기념품 구매 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
 
     if is_flight:
-        f_data = build_flight_links(origin_city, dest_city, start_date, end_date, depart_time, return_time, int(num_people), cabin_class)
+        f_data = build_flight_links(origin_city, dest_city, start_date, end_date, depart_time, return_time, int(num_people), cabin_class, ret_origin=return_origin_city)
+        _flight_title = f"{origin_city} → {dest_city} / {return_origin_city} → {origin_city}" if return_origin_city != dest_city else f"{origin_city} ↔ {dest_city}"
         with st.container(border=True):
-            st.markdown(f"**✈️ [{origin_city} ↔ {dest_city}] {cabin_class} 시간대별 추천 항공편 ({int(num_people)}명)**")
+            st.markdown(f"**✈️ [{_flight_title}] {cabin_class} 시간대별 추천 항공편 ({int(num_people)}명)**")
             st.caption(f"출발({depart_time.strftime('%H:%M')} 기준) · 복귀({return_time.strftime('%H:%M')} 기준) 직항 예상 시간대별 3편 추천")
 
             st.markdown(f"**🛫 가는 편 ({start_date} · {origin_city} → {dest_city})**")
@@ -1376,7 +1386,7 @@ if st.session_state.show_results and st.session_state.active_city:
                     st.link_button("예약 ↗", fl["url"], use_container_width=True)
 
             st.divider()
-            st.markdown(f"**🛬 오는 편 / 복귀 ({end_date} · {dest_city} → {origin_city})**")
+            st.markdown(f"**🛬 오는 편 / 복귀 ({end_date} · {return_origin_city} → {origin_city})**")
             for fl in f_data["inbound"]:
                 c_txt, c_btn = st.columns([3, 1])
                 with c_txt:
