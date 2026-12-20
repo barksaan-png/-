@@ -908,7 +908,11 @@ with st.container(border=True):
     with r1c1:
         origin_city = st.text_input("🛫 출발 공항 (예: 인천공항, 김포공항, 김해공항)", value="인천공항").strip()
     with r1c2:
-        dest_city = st.text_input("🛬 주요 목적지 (첫 번째 도시)", value=saved_cities[0] if saved_cities else "오사카").strip()
+        dest_city = st.text_input(
+            "🛬 주요 목적지 (첫 번째 도시)",
+            value="",
+            placeholder="예: 오사카, 도쿄, 후쿠오카",
+        ).strip()
 
     if saved_cities:
         st.caption(f"💾 저장된 도시: {', '.join(saved_cities)}")
