@@ -440,6 +440,8 @@ def insert_by_time(chunk_df, row_df, time_choices):
     return pd.concat([remaining_df.iloc[:pos], row_df, remaining_df.iloc[pos:]], ignore_index=True)
 
 def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subcats, allow_repeat_keywords, optimize_mode="distance", max_day_budget_pp=None):
+    if pool_df is None or pool_df.empty:
+        return pd.DataFrame()
     avail = pool_df[~pool_df["name"].isin(used_names)].copy()
     if avail.empty:
         return pd.DataFrame()
@@ -458,6 +460,8 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
         return (subcat_val not in used_food_subcats) and (subcat_val not in local_food_subcats)
 
     def pick_one(candidates, anchor=None, check_food_dup=False, allow_over_budget=False):
+        if candidates is None or (hasattr(candidates, "empty") and candidates.empty):
+            return None
         c = candidates[~candidates["name"].isin(local_used)]
         if check_food_dup and not c.empty:
             filtered = c[c.apply(lambda r: is_food_allowed(str(r.get("food_subcat", "")), r["name"]), axis=1)]
@@ -482,11 +486,14 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
         row = c.iloc[0].copy()
         local_used.add(row["name"])
         spent_pp[0] += int(row["cost"])
-        if row["simple_cat"] == "맛집":
+        if row.get("simple_cat") == "맛집":
             sc = str(row.get("food_subcat", ""))
             if sc and sc != "기타 음식":
                 local_food_subcats.add(sc)
         return row
+
+    def _is_valid_row(obj):
+        return obj is not None and not (isinstance(obj, pd.DataFrame) and obj.empty)
 
     food_pool = avail[avail["simple_cat"] == "맛집"]
     food_or_market = avail[(avail["simple_cat"] == "맛집") | avail["name"].astype(str).str.contains("상점가|시장|야시장", regex=True)]
@@ -495,19 +502,26 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
 
     anchor = None
     for slot in visit_slots:
+        r = None
         if slot in ["점심", "저녁"]:
             r = pick_one(food_pool, anchor, check_food_dup=True)
-            if r is None:
+            if not _is_valid_row(r):
                 all_food_pool = pool_df[pool_df["simple_cat"] == "맛집"].copy() if "simple_cat" in pool_df.columns else pd.DataFrame()
                 if not all_food_pool.empty:
                     r = pick_one(all_food_pool, anchor, check_food_dup=False, allow_over_budget=True)
-            if r is None:
+            if not _is_valid_row(r):
                 r = pick_one(food_or_market, anchor, check_food_dup=False, allow_over_budget=True)
         elif "오전" in slot or "오후" in slot:
-            r = pick_one(tour_pool, anchor) or pick_one(cafe_pool, anchor) or pick_one(avail, anchor)
+            r = pick_one(tour_pool, anchor)
+            if not _is_valid_row(r):
+                r = pick_one(cafe_pool, anchor)
+            if not _is_valid_row(r):
+                r = pick_one(avail, anchor)
         else:
-            r = pick_one(avail[avail["simple_cat"].isin(["관광지", "맛집", "카페"])], anchor, check_food_dup=True) or pick_one(avail, anchor)
-        if r is None and not pool_df.empty:
+            r = pick_one(avail[avail["simple_cat"].isin(["관광지", "맛집", "카페"])], anchor, check_food_dup=True)
+            if not _is_valid_row(r):
+                r = pick_one(avail, anchor)
+        if not _is_valid_row(r) and not pool_df.empty:
             fallback_pool = pool_df[~pool_df["name"].isin(local_used)].copy()
             if not fallback_pool.empty:
                 if optimize_mode == "distance" and anchor is not None:
@@ -517,7 +531,7 @@ def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subc
                 r = fallback_pool.iloc[0].copy()
                 local_used.add(r["name"])
                 spent_pp[0] += int(r["cost"])
-        if r is not None:
+        if _is_valid_row(r):
             picked_rows.append(r)
             anchor = (r["lat"], r["lon"])
 
@@ -1361,7 +1375,6 @@ if st.session_state.show_results and st.session_state.active_city:
     selected_hotel = selected_hotel_by_key.get(_active_h_key)
     _active_display_city = day_cities_map[visible_days[0]] if visible_days else city
 
-    # 도시 내 동선만 합산 (도시 간 이동일의 숙소→첫장소 직선거리 제외)
     day_summaries = []
     total_dist_km, total_move_min, move_cost_per_person, food_act_per_person = 0.0, 0, 0, 0
     for d, chunk in enumerate(active_buckets):
