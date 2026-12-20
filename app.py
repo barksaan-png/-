@@ -813,6 +813,10 @@ if "excluded_places" not in st.session_state:
     st.session_state.excluded_places = {}
 if "edit_course_mode" not in st.session_state:
     st.session_state.edit_course_mode = False
+if "route_segments" not in st.session_state:
+    st.session_state.route_segments = []
+if "day_cities_map" not in st.session_state:
+    st.session_state.day_cities_map = []
 
 st.title("✈️ AI 여행 동선 & 예산 플래너")
 st.caption("최단거리 2-opt 최적화 **1안/2안/3안 비교 지도** · **다중 필수 키워드 & 기념품샵 설정** · **동일 메뉴 중복 제거**")
@@ -1047,45 +1051,91 @@ with st.container(border=True):
         if not dest_city:
             st.warning("목적지 도시 이름을 입력해 주세요.")
         else:
-            if dest_city not in saved_cities:
-                with st.spinner(f"📡 '{dest_city}'의 구글 평점·리뷰·식당 데이터를 실시간 수집 중입니다..."):
-                    try:
-                        added = fetch_and_save_city(dest_city)
-                        st.success(f"'{dest_city}' 장소 {added}개를 새로 수집해 저장했습니다!")
-                    except Exception as e:
-                        st.error(f"데이터 수집 중 오류가 발생했습니다: {e}")
-                        st.stop()
+            # 1) 구간별(첫 목적지 + 모든 경유지) 날짜·이동시간 정보 생성
+            segments = [
+                {
+                    "city": dest_city,
+                    "start": start_date,
+                    "end": first_end_date,
+                    "start_time": depart_time,
+                }
+            ]
+            for sv_i, sv_item in enumerate(stopover_inputs):
+                if sv_item["city"]:
+                    mv_t = first_move_time if sv_i == 0 else st.session_state.get(f"stopover_move_time_{sv_i-1}", datetime.time(10, 0))
+                    segments.append({
+                        "city": sv_item["city"],
+                        "start": sv_item["start"],
+                        "end": sv_item["end"],
+                        "start_time": mv_t,
+                    })
 
-            # 다중 필수 옵션 검색
+            # 일차별(day_idx: 0 ~ days-1) 담당 도시 매핑
+            day_cities_map = []
+            for d_i in range(days):
+                cur_dt = start_date + datetime.timedelta(days=d_i)
+                assigned_city = dest_city
+                for seg in segments:
+                    if seg["start"] <= cur_dt <= seg["end"]:
+                        assigned_city = seg["city"]
+                day_cities_map.append(assigned_city)
+
+            # 2) 모든 방문 도시(첫 목적지 + 경유지) 데이터 실시간 수집
+            unique_route_cities = []
+            for c_nm in day_cities_map:
+                if c_nm and c_nm not in unique_route_cities:
+                    unique_route_cities.append(c_nm)
+
+            for c_nm in unique_route_cities:
+                if c_nm not in saved_cities:
+                    with st.spinner(f"📡 '{c_nm}'의 구글 평점·리뷰·식당 데이터를 실시간 수집 중입니다..."):
+                        try:
+                            added = fetch_and_save_city(c_nm)
+                            st.success(f"'{c_nm}' 장소 {added}개를 새로 수집해 저장했습니다!")
+                        except Exception as e:
+                            st.error(f"'{c_nm}' 데이터 수집 중 오류가 발생했습니다: {e}")
+                            st.stop()
+
+            # 3) 다중 필수 옵션 검색 (해당 날짜의 도시 기준으로 검색)
             resolved_customs = []
             for opt in custom_option_inputs:
                 if opt["kw"] and opt["days"]:
-                    with st.spinner(f"🔎 필수 키워드 '{opt['kw']}' 장소를 검색 중입니다..."):
-                        found = fetch_custom_keyword_places(dest_city, opt["kw"])
-                        if found:
-                            resolved_customs.append({
-                                "kw": opt["kw"],
-                                "times": opt["times"],
-                                "days": opt["days"],
-                                "places": found,
-                            })
+                    places_by_day = {}
+                    for d_i in opt["days"]:
+                        if 0 <= d_i < days:
+                            c_for_day = day_cities_map[d_i]
+                            with st.spinner(f"🔎 {d_i+1}일차({c_for_day}) 필수 키워드 '{opt['kw']}' 검색 중..."):
+                                found = fetch_custom_keyword_places(c_for_day, opt["kw"])
+                                if found:
+                                    places_by_day[d_i] = found
+                    if places_by_day:
+                        resolved_customs.append({
+                            "kw": opt["kw"],
+                            "times": opt["times"],
+                            "days": opt["days"],
+                            "places_by_day": places_by_day,
+                        })
 
-            # 다중 기념품샵 검색
+            # 4) 다중 기념품샵 검색 (해당 날짜의 도시 기준으로 검색)
             resolved_souvenirs = []
             if visit_souvenir:
                 for s_opt in souvenir_option_inputs:
+                    d_i = s_opt["day"]
+                    c_for_day = day_cities_map[d_i] if 0 <= d_i < days else dest_city
                     sq = s_opt["name"] if s_opt["name"] else "기념품샵"
-                    with st.spinner(f"🛍️ '{dest_city} {sq}' 위치를 검색 중입니다..."):
-                        s_res = fetch_custom_keyword_places(dest_city, sq)
+                    with st.spinner(f"🛍️ {d_i+1}일차 '{c_for_day} {sq}' 위치를 검색 중입니다..."):
+                        s_res = fetch_custom_keyword_places(c_for_day, sq)
                         if s_res:
                             sv_p = s_res[0]
                             sv_p["is_souvenir"] = True
                             sv_p["custom_kw"] = "기념품샵"
                             resolved_souvenirs.append({
-                                "day": s_opt["day"],
+                                "day": d_i,
                                 "place": sv_p,
                             })
 
+            st.session_state.route_segments = segments
+            st.session_state.day_cities_map = day_cities_map
             st.session_state.custom_items_resolved = resolved_customs
             st.session_state.souvenir_items_resolved = resolved_souvenirs
             st.session_state.allow_repeat_kws = [k.strip() for k in allow_repeat_input.split(",") if k.strip()]
@@ -1143,24 +1193,66 @@ if st.session_state.show_results and st.session_state.active_city:
     if filtered_city_df.empty:
         filtered_city_df = city_df.copy()
 
-    # 기본 동선 생성 (커스텀 키워드 제외 상태로 먼저 만들어 중복 버그 방지)
+    # 일차별 도시 매핑 준비 (경유지 이동일·시간 완벽 반영)
+    day_cities_map = st.session_state.get("day_cities_map", [])
+    if len(day_cities_map) != days:
+        day_cities_map = [city] * days
+
+    # 도시별 DataFrame 캐시 준비
+    city_dfs = {}
+    for c_nm in set(day_cities_map):
+        cdf = df_all[df_all["city"] == c_nm].copy()
+        if cdf.empty:
+            continue
+        if "is_custom" not in cdf.columns:
+            cdf["is_custom"] = False
+            cdf["custom_kw"] = ""
+        if "summary" not in cdf.columns:
+            cdf["summary"] = ""
+        cdf["simple_cat"] = cdf.apply(lambda r: classify_simple_cat(r["cat"], r["query_tag"], r["name"]), axis=1)
+        cdf["food_subcat"] = cdf.apply(lambda r: detect_food_subcategory(r["name"], r["cat"]) if r["simple_cat"] == "맛집" else "", axis=1)
+        cdf["pref"] = cdf.apply(group_priority, axis=1)
+        if excl_list:
+            sub_cdf = cdf[~cdf["name"].isin(excl_list)].copy()
+            cdf = sub_cdf if not sub_cdf.empty else cdf
+        city_dfs[c_nm] = cdf
+
+    # 1안/2안/3안: 각 날짜의 담당 도시에 맞춰 동선 생성 (도시가 바뀌는 날 이동 반영)
     all_plans = {}
     for pk in PLAN_STYLES.keys():
-        all_plans[pk] = build_plan_trip(filtered_city_df, days, visit_slots, pk, allow_repeat_kws, max_day_budget_pp=max_day_budget_pp)
+        used_names_all = set()
+        used_food_all = set()
+        buckets = []
+        opt_mode = "distance" if pk == "1안 (최단거리 최적화)" else ("top" if pk == "2안 (인기·평점 TOP)" else "balance")
+        for d_idx in range(days):
+            d_city = day_cities_map[d_idx]
+            d_pool = city_dfs.get(d_city, filtered_city_df).copy()
+            if opt_mode == "distance":
+                d_pool = d_pool.sort_values(by=["score"], ascending=False)
+            elif opt_mode == "top":
+                d_pool = d_pool.sort_values(by=["score", "review_count"], ascending=[False, False])
+            else:
+                d_pool = d_pool.sort_values(by=["pref", "score"], ascending=[True, False])
+            day_df = build_day_with_strict_slots(
+                d_pool, visit_slots, used_names_all, used_food_all,
+                allow_repeat_kws, optimize_mode=opt_mode, max_day_budget_pp=max_day_budget_pp,
+            )
+            buckets.append(day_df)
+        all_plans[pk] = buckets
 
-    # 다중 필수 옵션: 사용자가 체크한 날짜·시간대에만 정확히 삽입 (3안 모두 반영)
+    # 다중 필수 옵션: 사용자가 체크한 날짜의 도시에 맞춰 정확히 삽입 (3안 모두 반영)
     resolved_customs = st.session_state.get("custom_items_resolved", [])
     for opt in resolved_customs:
         kw = opt["kw"]
         c_times = opt.get("times", [opt.get("time", "점심")])
         c_time_label = "/".join(c_times) if c_times else "자동"
         target_days = opt["days"]
-        places_pool = opt["places"]
-        if not places_pool:
-            continue
-        # 날짜가 여러 개면 풀에서 순환 선택(중복 허용 음식이면 각각 다른 곳 우선)
+        places_by_day = opt.get("places_by_day", {})
         for p_idx, target_d in enumerate(target_days):
             if not (0 <= target_d < days):
+                continue
+            places_pool = places_by_day.get(target_d, opt.get("places", []))
+            if not places_pool:
                 continue
             chosen = dict(places_pool[p_idx % len(places_pool)])
             chosen["simple_cat"] = classify_simple_cat(chosen.get("cat", ""), chosen.get("query_tag", ""), chosen.get("name", ""))
@@ -1180,7 +1272,7 @@ if st.session_state.show_results and st.session_state.active_city:
     for s_item in resolved_souvenirs:
         sv_day = s_item["day"]
         sv_place = s_item["place"]
-        if sv_place is None or not (0 <= sv_day < days) or sv_place.get("city") != city:
+        if sv_place is None or not (0 <= sv_day < days):
             continue
         sv_row = dict(sv_place)
         sv_row["simple_cat"] = "관광지"
@@ -1481,7 +1573,11 @@ if st.session_state.show_results and st.session_state.active_city:
         weekday_kr = ["월", "화", "수", "목", "금", "토", "일"][cur_date.weekday()]
         ds = day_summaries[d]
 
-        with st.expander(f"● {d+1}일차 · {cur_date.month}/{cur_date.day} ({weekday_kr}) {city} 코스  ·  {len(chunk)}곳", expanded=True):
+        _day_city = day_cities_map[d] if d < len(day_cities_map) else city
+        _move_badge_txt = ""
+        if d > 0 and d < len(day_cities_map) and day_cities_map[d] != day_cities_map[d - 1]:
+            _move_badge_txt = f"  [🚄 {day_cities_map[d - 1]} → {_day_city} 이동]"
+        with st.expander(f"● {d+1}일차 · {cur_date.month}/{cur_date.day} ({weekday_kr}) {_day_city} 코스  ·  {len(chunk)}곳{_move_badge_txt}", expanded=True):
             h_display = selected_hotel["name"] if selected_hotel is not None else hotel_tier
             gmap_pts = []
             if nights > 0:
