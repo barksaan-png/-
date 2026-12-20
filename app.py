@@ -1662,7 +1662,7 @@ if st.session_state.show_results and st.session_state.active_city:
             st.markdown(f"<div style='font-size:12.5px;color:#4b5563;margin-top:-12px;'>(인당 약 {_pp_day:,}원)</div>", unsafe_allow_html=True)
         m2.metric(f"{sel_d+1}일차 이동거리", f"약 {ds_sel['dist']:.1f}km")
         m3.metric(f"{sel_d+1}일차 이동시간", f"약 {ds_sel['min']}분")
-    st.caption("※ 숙박/항공/기념품 제외 · 테마파크 등 입장료 예산은 시즌·옵션에 따라 변동될 수 있습니다.")
+    st.caption("※ 숙박/항공/고속철도/기념품 비용 제외 · 테마파크 등 입장료 예산은 시즌·옵션에 따라 변동될 수 있습니다.")
 
     st.markdown(f"<div style='font-size:12.5px;color:#6b7280;margin-bottom:4px;'>👇 지도 위에서 <b>1안 · 2안 · 3안</b>을 클릭해 전환하세요 &nbsp;|&nbsp; 현재: <b>{plan_choice}</b> ({PLAN_STYLES[plan_choice]['desc']})</div>", unsafe_allow_html=True)
     p_cols = st.columns(len(PLAN_STYLES))
@@ -1781,13 +1781,13 @@ if st.session_state.show_results and st.session_state.active_city:
     _map_key = f"trip_map_{plan_choice}_{day_view}_{'_'.join(map(str, visible_days))}_{_hotel_sig}"
     st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[], key=_map_key)
 
-    with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공·기념품 제외 총액: {local_total:,}원)", expanded=False):
+    with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공·고속철도·기념품 비용 제외 총액: {local_total:,}원)", expanded=False):
         cost_rows = [
             {"항목": "식비 · 카페 · 입장료", "1인 기준": f"{food_act_per_person:,}원", "수량": f"{int(num_people)}명", "합계": f"{total_food_act:,}원"},
             {"항목": "현지 교통", "1인 기준": f"{move_cost_per_person:,}원", "수량": "차량 1대" if transport_mode == "자차/렌트" else f"{int(num_people)}명", "합계": f"{total_move_cost:,}원"},
         ]
         st.dataframe(pd.DataFrame(cost_rows), use_container_width=True, hide_index=True)
-        st.caption("※ 숙박비, 항공권, 기념품 구매 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
+        st.caption("※ 숙박비, 항공권, 고속철도, 기념품 구매 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
 
     if is_flight:
         _first_dest = route_cities[0] if route_cities else dest_city
