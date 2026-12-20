@@ -1593,7 +1593,8 @@ if st.session_state.show_results and st.session_state.active_city:
                 st.session_state[c_h_key] = 0
             selected_hotel_by_city[c_nm] = c_hotels[st.session_state[c_h_key]] if c_hotels else None
 
-    selected_hotel = selected_hotel_by_city.get(city)
+    _active_display_city = day_cities_map[visible_days[0]] if (day_view != "전체 일차 보기" and visible_days and visible_days[0] < len(day_cities_map)) else city
+    selected_hotel = selected_hotel_by_city.get(_active_display_city)
 
     day_summaries = []
     total_dist_km, total_move_min, move_cost_per_person, food_act_per_person = 0.0, 0, 0, 0
@@ -1642,17 +1643,20 @@ if st.session_state.show_results and st.session_state.active_city:
     total_move_cost = (move_cost_per_person * int(num_people)) if transport_mode != "자차/렌트" else move_cost_per_person
     local_total = total_food_act + total_move_cost
 
-    m1, m2, m3 = st.columns(3)
+    _pp_total = int(round(local_total / max(1, int(num_people))))
+    m1, m2, m3 = st.columns([1.45, 0.85, 0.85])
     if day_view == "전체 일차 보기":
-        m1.metric(f"예상 현지 예산 ({int(num_people)}명 · 숙박/항공/기념품 제외)", f"약 {local_total:,}원")
+        m1.metric(f"예상 현지 예산 ({int(num_people)}명)", f"약 {local_total:,}원 (인당 약 {_pp_total:,}원)")
         m2.metric("총 이동거리", f"약 {total_dist_km:.1f}km")
         m3.metric("총 이동시간", f"약 {total_move_min}분")
     else:
         sel_d = visible_days[0]
         ds_sel = day_summaries[sel_d]
-        m1.metric(f"{sel_d+1}일차 예상 현지 예산 ({int(num_people)}명)", f"약 {ds_sel['local_total']:,}원")
+        _pp_day = int(round(ds_sel["local_total"] / max(1, int(num_people))))
+        m1.metric(f"{sel_d+1}일차 예상 현지 예산 ({int(num_people)}명)", f"약 {ds_sel['local_total']:,}원 (인당 약 {_pp_day:,}원)")
         m2.metric(f"{sel_d+1}일차 이동거리", f"약 {ds_sel['dist']:.1f}km")
         m3.metric(f"{sel_d+1}일차 이동시간", f"약 {ds_sel['min']}분")
+    st.caption("※ 숙박/항공/기념품 제외 · 테마파크 등 입장료 예산은 시즌·옵션에 따라 변동될 수 있습니다.")
 
     st.markdown(f"<div style='font-size:12.5px;color:#6b7280;margin-bottom:4px;'>👇 지도 위에서 <b>1안 · 2안 · 3안</b>을 클릭해 전환하세요 &nbsp;|&nbsp; 현재: <b>{plan_choice}</b> ({PLAN_STYLES[plan_choice]['desc']})</div>", unsafe_allow_html=True)
     p_cols = st.columns(len(PLAN_STYLES))
@@ -1682,14 +1686,14 @@ if st.session_state.show_results and st.session_state.active_city:
                 unsafe_allow_html=True,
             )
         with h_chg_col:
-            with st.popover(f"🏨 {city} 호텔 변경 (5곳)", use_container_width=True):
+            with st.popover(f"🏨 {_active_display_city} 호텔 변경 (5곳)", use_container_width=True):
                 st.caption("클릭하면 지도 동선과 예약 링크가 즉시 바뀝니다.")
-                _cur_city_hotels = rec_hotels_by_city.get(city, [])
-                _cur_h_key = f"sel_hotel_{city}_{hotel_tier}"
+                _cur_city_hotels = rec_hotels_by_city.get(_active_display_city, [])
+                _cur_h_key = f"sel_hotel_{_active_display_city}_{hotel_tier}"
                 for h_i, h_item in enumerate(_cur_city_hotels):
                     is_cur = (h_i == st.session_state.get(_cur_h_key, 0))
                     h_label = f"{'✅ ' if is_cur else ''}{h_i+1}. {h_item['name']} (⭐{h_item['rating']})"
-                    if st.button(h_label, key=f"chg_hotel_btn_{city}_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True):
+                    if st.button(h_label, key=f"chg_hotel_btn_{_active_display_city}_{plan_choice}_{h_i}", type="primary" if is_cur else "secondary", use_container_width=True):
                         st.session_state[_cur_h_key] = h_i
                         st.rerun()
 
@@ -1727,8 +1731,10 @@ if st.session_state.show_results and st.session_state.active_city:
         chunk = active_buckets[d]
         day_col = DAY_COLORS[d % len(DAY_COLORS)]
         route_coords = list(zip(chunk["lat"], chunk["lon"]))
-        if selected_hotel is not None:
-            h_coord = (selected_hotel["lat"], selected_hotel["lon"])
+        _d_city_map = day_cities_map[d] if d < len(day_cities_map) else city
+        _d_hotel_map = selected_hotel_by_city.get(_d_city_map)
+        if _d_hotel_map is not None:
+            h_coord = (_d_hotel_map["lat"], _d_hotel_map["lon"])
             route_coords = [h_coord] + route_coords + [h_coord]
         folium.PolyLine(route_coords, color=day_col, weight=5, opacity=0.92, tooltip=f"{plan_choice} · {d+1}일차").add_to(m)
         for idx, (_, row) in enumerate(chunk.iterrows(), 1):
@@ -1743,10 +1749,17 @@ if st.session_state.show_results and st.session_state.active_city:
             popup_html = f"<b>{star_title}Day {d+1}-{idx}. {row['name']}</b><br>{row['simple_cat']} · {row['slot_name']}<br>⭐ {row['rating']} (리뷰 {int(row['review_count']):,})"
             folium.Marker(location=[row["lat"], row["lon"]], popup=popup_html, icon=folium.DivIcon(html=icon_html)).add_to(m)
 
-    if selected_hotel is not None:
-        h_icon_html = '<div style="background:#0284c7;color:white;border-radius:50%;width:30px;height:30px;text-align:center;line-height:28px;font-size:13px;font-weight:700;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,.4);">숙</div>'
-        h_popup = f"<b>🏨 숙소(출발/도착): {selected_hotel['name']}</b><br>⭐ {selected_hotel['rating']} (리뷰 {selected_hotel['review_count']:,})"
-        folium.Marker(location=[selected_hotel["lat"], selected_hotel["lon"]], popup=h_popup, icon=folium.DivIcon(html=h_icon_html)).add_to(m)
+    _shown_hotel_cities = set()
+    for d in visible_days:
+        _dc = day_cities_map[d] if d < len(day_cities_map) else city
+        if _dc in _shown_hotel_cities:
+            continue
+        _dh = selected_hotel_by_city.get(_dc)
+        if _dh is not None:
+            _shown_hotel_cities.add(_dc)
+            h_icon_html = '<div style="background:#0284c7;color:white;border-radius:50%;width:30px;height:30px;text-align:center;line-height:28px;font-size:13px;font-weight:700;border:2px solid white;box-shadow:0 2px 6px rgba(0,0,0,.4);">숙</div>'
+            h_popup = f"<b>🏨 {_dc} 숙소(출발/도착): {_dh['name']}</b><br>⭐ {_dh['rating']} (리뷰 {_dh['review_count']:,})"
+            folium.Marker(location=[_dh["lat"], _dh["lon"]], popup=h_popup, icon=folium.DivIcon(html=h_icon_html)).add_to(m)
 
     if len(all_pts_coords) >= 2:
         min_lat = min(p[0] for p in all_pts_coords)
@@ -1758,7 +1771,8 @@ if st.session_state.show_results and st.session_state.active_city:
         m.location = [all_pts_coords[0][0], all_pts_coords[0][1]]
         m.zoom_start = 14
 
-    _map_key = f"trip_map_{plan_choice}_{day_view}_{'_'.join(map(str, visible_days))}"
+    _hotel_sig = "_".join(str(st.session_state.get(f"sel_hotel_{c}_{hotel_tier}", 0)) for c in unique_stay_cities)
+    _map_key = f"trip_map_{plan_choice}_{day_view}_{'_'.join(map(str, visible_days))}_{_hotel_sig}"
     st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[], key=_map_key)
 
     with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공·기념품 제외 총액: {local_total:,}원)", expanded=False):
