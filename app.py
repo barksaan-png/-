@@ -520,6 +520,29 @@ def _est_flight_duration_min(dest):
         return 360
     return 180
 
+AIRPORT_CODE_MAP = {
+    "서울": "SEL", "인천": "ICN", "김포": "GMP", "부산": "PUS", "김해": "PUS", "대구": "TAE", "청주": "CJJ", "제주": "CJU", "제주도": "CJU",
+    "오사카": "OSA", "간사이": "KIX", "도쿄": "TYO", "나리타": "NRT", "하네다": "HND",
+    "후쿠오카": "FUK", "삿포로": "CTS", "오키나와": "OKA", "나고야": "NGO", "교토": "OSA",
+    "타이베이": "TPE", "타이난": "TNN", "가오슝": "KHH", "대만": "TPE",
+    "홍콩": "HKG", "마카오": "MFM",
+    "방콕": "BKK", "치앙마이": "CNX", "푸켓": "HKT",
+    "다낭": "DAD", "나트랑": "CXR", "하노이": "HAN", "호치민": "SGN", "푸꾸옥": "PQC",
+    "싱가포르": "SIN", "세부": "CEB", "보라카이": "MPH", "발리": "DPS",
+    "괌": "GUM", "사이판": "SPN",
+    "파리": "PAR", "런던": "LON", "로마": "ROM", "바르셀로나": "BCN", "프라하": "PRG",
+    "뉴욕": "NYC", "LA": "LAX", "하와이": "HNL", "시드니": "SYD",
+}
+
+def _to_airport_code(city_name):
+    c = str(city_name).strip()
+    if c in AIRPORT_CODE_MAP:
+        return AIRPORT_CODE_MAP[c]
+    for k, v in AIRPORT_CODE_MAP.items():
+        if k in c:
+            return v
+    return c
+
 def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_time, guests, cabin_class):
     """출발 시간/복귀 시간에 맞춘 가는 편 3편 + 오는 편 3편 추천 및 예약 링크 생성"""
     trip_cabin = "b" if "비즈니스" in cabin_class else "y"
@@ -541,15 +564,23 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         else ["대한항공/아시아나", "티웨이/진에어", "현지 국적기"]
     )
 
-    trip_url = (
-        f"https://kr.trip.com/flights/?dcity={urllib.parse.quote(origin)}"
-        f"&acity={urllib.parse.quote(dest)}&ddate={d1}&rdate={d2}"
+    o_code = _to_airport_code(origin)
+    d_code = _to_airport_code(dest)
+    trip_out_url = (
+        f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(o_code)}"
+        f"&acity={urllib.parse.quote(d_code)}&ddate={d1}&rdate={d2}"
         f"&triptype=rt&class={trip_cabin}&quantity={guests}"
         f"&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"
     )
+    trip_ret_url = (
+        f"https://kr.trip.com/flights/showfarefirst?dcity={urllib.parse.quote(d_code)}"
+        f"&acity={urllib.parse.quote(o_code)}&ddate={d2}"
+        f"&triptype=ow&class={trip_cabin}&quantity={guests}"
+        f"&Allianceid={PARTNER_IDS['trip_alliance']}&SID={PARTNER_IDS['trip_sid']}"
+    )
     agoda_url = f"https://www.agoda.com/ko-kr/flights?cid={PARTNER_IDS['agoda_cid']}"
-    q_out = urllib.parse.quote(f"{origin} {dest} {d1} 항공권 {cabin_class}")
-    q_ret = urllib.parse.quote(f"{dest} {origin} {d2} 항공권 {cabin_class}")
+    q_out = urllib.parse.quote(f"Flights from {origin} to {dest} on {d1} returning {d2} {cabin_en} {guests} adults")
+    q_ret = urllib.parse.quote(f"Flights from {dest} to {origin} on {d2} {cabin_en} {guests} adults")
 
     outbound = []
     for idx, (off, tag) in enumerate(zip(outbound_offsets, outbound_tags)):
@@ -558,7 +589,7 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         outbound.append({
             "label": f"{idx+1}편 · {_fmt_hhmm(s_min)} 출발 → {_fmt_hhmm(e_min)} 도착",
             "desc": f"{origin} → {dest} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
-            "url": trip_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_out}",
+            "url": trip_out_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_out}",
             "agoda_url": agoda_url,
         })
 
@@ -569,7 +600,7 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         inbound.append({
             "label": f"{idx+1}편 · {_fmt_hhmm(s_min)} 출발 → {_fmt_hhmm(e_min)} 도착",
             "desc": f"{dest} → {origin} · 약 {dur//60}시간 {dur%60}분 · {airlines[idx]} · {tag}",
-            "url": trip_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_ret}",
+            "url": trip_ret_url if idx != 2 else f"https://www.google.com/travel/flights?q={q_ret}",
             "agoda_url": agoda_url,
         })
 
@@ -577,7 +608,7 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
         "outbound": outbound,
         "inbound": inbound,
         "summary_links": [
-            {"name": f"[트립닷컴] {origin} ↔ {dest} ({cabin_class}) 전체 실시간 특가", "url": trip_url},
+            {"name": f"[트립닷컴] {origin} ↔ {dest} ({cabin_class}) 전체 실시간 특가", "url": trip_out_url},
             {"name": f"[아고다] {origin} ↔ {dest} ({cabin_class}) 항공+숙소 비교", "url": agoda_url},
             {"name": f"[구글 플라이트] {cabin_en} 최저가 달력", "url": f"https://www.google.com/travel/flights?q={q_out}"},
         ],
