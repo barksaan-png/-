@@ -1412,8 +1412,14 @@ if st.session_state.show_results and st.session_state.active_city:
                         st.session_state[hotel_state_key] = h_i
                         st.rerun()
 
-    sample_df = pd.concat([c for c in active_buckets if not c.empty], ignore_index=True)
-    m = folium.Map(location=[sample_df["lat"].mean(), sample_df["lon"].mean()], zoom_start=12, tiles="https://mt1.google.com/vt/lyrs=m&hl=ko&x={x}&y={y}&z={z}", attr="Google Maps")
+    vis_dfs = [active_buckets[d] for d in visible_days if d < len(active_buckets) and not active_buckets[d].empty]
+    vis_df = pd.concat(vis_dfs, ignore_index=True) if vis_dfs else pd.concat([c for c in active_buckets if not c.empty], ignore_index=True)
+    all_pts_coords = list(zip(vis_df["lat"].astype(float), vis_df["lon"].astype(float)))
+    if selected_hotel is not None:
+        all_pts_coords.append((float(selected_hotel["lat"]), float(selected_hotel["lon"])))
+    center_lat = sum(p[0] for p in all_pts_coords) / max(1, len(all_pts_coords))
+    center_lon = sum(p[1] for p in all_pts_coords) / max(1, len(all_pts_coords))
+    m = folium.Map(location=[center_lat, center_lon], zoom_start=12, tiles="https://mt1.google.com/vt/lyrs=m&hl=ko&x={x}&y={y}&z={z}", attr="Google Maps")
 
     for pk, buckets in all_plans.items():
         if pk == plan_choice:
@@ -1461,7 +1467,18 @@ if st.session_state.show_results and st.session_state.active_city:
         h_popup = f"<b>🏨 숙소(출발/도착): {selected_hotel['name']}</b><br>⭐ {selected_hotel['rating']} (리뷰 {selected_hotel['review_count']:,})"
         folium.Marker(location=[selected_hotel["lat"], selected_hotel["lon"]], popup=h_popup, icon=folium.DivIcon(html=h_icon_html)).add_to(m)
 
-    st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[])
+    if len(all_pts_coords) >= 2:
+        min_lat = min(p[0] for p in all_pts_coords)
+        max_lat = max(p[0] for p in all_pts_coords)
+        min_lon = min(p[1] for p in all_pts_coords)
+        max_lon = max(p[1] for p in all_pts_coords)
+        m.fit_bounds([[min_lat, min_lon], [max_lat, max_lon]], padding=(28, 28))
+    elif len(all_pts_coords) == 1:
+        m.location = [all_pts_coords[0][0], all_pts_coords[0][1]]
+        m.zoom_start = 14
+
+    _map_key = f"trip_map_{plan_choice}_{day_view}_{'_'.join(map(str, visible_days))}"
+    st_folium(m, width=700, height=400, use_container_width=True, returned_objects=[], key=_map_key)
 
     with st.expander(f"💰 현지 예산 합계 상세 (숙박·항공·기념품 제외 총액: {local_total:,}원)", expanded=False):
         cost_rows = [
@@ -1472,8 +1489,10 @@ if st.session_state.show_results and st.session_state.active_city:
         st.caption("※ 숙박비, 항공권, 기념품 구매 비용은 위 현지 예산 합계에서 제외되어 있습니다. 아래 검색 링크에서 별도로 확인해 주세요.")
 
     if is_flight:
-        f_data = build_flight_links(origin_city, dest_city, start_date, end_date, depart_time, return_time, int(num_people), cabin_class, ret_origin=return_origin_city)
-        _flight_title = f"{origin_city} → {dest_city} / {return_origin_city} → {origin_city}" if return_origin_city != dest_city else f"{origin_city} ↔ {dest_city}"
+        _first_dest = route_cities[0] if route_cities else dest_city
+        _last_ret_origin = route_cities[-1] if route_cities else dest_city
+        f_data = build_flight_links(origin_city, _first_dest, start_date, end_date, depart_time, return_time, int(num_people), cabin_class, ret_origin=_last_ret_origin)
+        _flight_title = f"{origin_city} → {_first_dest} / {_last_ret_origin} → {origin_city}" if _last_ret_origin != _first_dest else f"{origin_city} ↔ {_first_dest}"
         with st.container(border=True):
             st.markdown(f"**✈️ [{_flight_title}] {cabin_class} 시간대별 추천 항공편 ({int(num_people)}명)**")
             st.caption(f"출발({depart_time.strftime('%H:%M')} 기준) · 복귀({return_time.strftime('%H:%M')} 기준) 직항 예상 시간대별 3편 추천")
