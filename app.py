@@ -747,6 +747,64 @@ def build_flight_links(origin, dest, dep_date, ret_date, depart_time, return_tim
 # ==========================================
 # 3. Google Places API (API 키 방식) 수집
 # ==========================================
+THEME_PARK_COST_TABLE = [
+    (["유니버설 스튜디오", "유니버셜 스튜디오", "usj", "universal studios"], 105000),
+    (["디즈니랜드", "디즈니씨", "디즈니", "disneyland", "disneysea"], 105000),
+    (["해리포터 스튜디오", "워너브라더스"], 70000),
+    (["에버랜드", "롯데월드", "서울랜드"], 68000),
+    (["레고랜드", "산리오 퓨로랜드", "후지큐"], 65000),
+]
+
+DINNER_SPLURGE_KEYWORDS = [
+    "야키니쿠", "와규", "고기", "구이", "삼겹살", "소고기", "한우", "갈비", "곱창", "대창",
+    "횟집", "회", "사시미", "오마카세", "해산물", "킹크랩", "대게", "참치", "장어", "우나기",
+    "이자카야", "야키토리", "술집", "바", "호프", "포차", "선술집", "펍", "izakaya", "yakiniku",
+]
+
+FREE_SPOT_KEYWORDS = [
+    "상점가", "시장", "야시장", "아케이드", "공원", "신사", "사찰", "거리", "광장", "해변", "기념품", "돈키호테", "로프트", "무인양품", "칼디", "드럭스토어", "백화점", "쇼핑몰",
+]
+
+def estimate_place_cost(name_text, cat_text="", keyword_text="", price_level="", slot_hint=""):
+    """보수적(예산을 넉넉히 잡는 방향)으로 1인 예상 비용 산정"""
+    t = f"{name_text} {cat_text} {keyword_text}".lower()
+
+    # 1) 테마파크 (검색가 반영 보수적 단가)
+    for kws, park_cost in THEME_PARK_COST_TABLE:
+        if any(k.lower() in t for k in kws):
+            return park_cost
+
+    # 2) 전망대 / 아쿠아리움 / 수족관 / 박물관 / 미술관
+    if any(k in t for k in ["전망대", "타워", "아쿠아리움", "수족관", "해유관", "박물관", "미술관", "동물원", "스파", "온천"]):
+        return 30000
+
+    # 3) 무료 방문지 / 쇼핑 (기념품·쇼핑 비용은 예산에서 별도 제외)
+    if any(k in t for k in FREE_SPOT_KEYWORDS) and not any(k in t for k in ["식당", "맛집", "레스토랑", "이자카야", "야키니쿠"]):
+        return 0
+
+    # 4) 구글 priceLevel 기반 기본값 (보수적 상향)
+    cost_map = {
+        "PRICE_LEVEL_FREE": 0,
+        "PRICE_LEVEL_INEXPENSIVE": 18000,
+        "PRICE_LEVEL_MODERATE": 35000,
+        "PRICE_LEVEL_EXPENSIVE": 65000,
+        "PRICE_LEVEL_VERY_EXPENSIVE": 110000,
+    }
+    base = cost_map.get(price_level, None)
+
+    # 5) 카페 / 디저트
+    if any(k in t for k in ["카페", "커피", "베이커리", "디저트", "빵", "킷사"]):
+        return base if base is not None else 15000
+
+    # 6) 저녁/술/고기집/횟집/오마카세 등 고단가 식사 보정
+    is_splurge = any(k.lower() in t for k in DINNER_SPLURGE_KEYWORDS)
+    if is_splurge:
+        return max(base or 0, 65000)
+
+    if base is not None:
+        return base
+    return 28000 if any(k in t for k in ["맛집", "식당", "음식", "레스토랑", "라멘", "초밥", "스시", "덮밥", "우동"]) else 20000
+
 def get_api_key():
     if "GOOGLE_PLACES_API_KEY" in st.secrets:
         return st.secrets["GOOGLE_PLACES_API_KEY"]
@@ -779,7 +837,7 @@ def fetch_custom_keyword_places(city_name, keyword):
         rating = float(p.get("rating", 0.0))
         review_count = int(p.get("userRatingCount", 0))
         cat = p.get("primaryTypeDisplayName", {}).get("text", keyword)
-        cost = cost_map.get(p.get("priceLevel", ""), 15000)
+        cost = estimate_place_cost(name, cat, keyword, p.get("priceLevel", ""))
         score = round(rating * math.log10(review_count + 1), 3) if review_count > 0 else 0.0
         summary = p.get("editorialSummary", {}).get("text", "")
         results.append({
@@ -896,7 +954,7 @@ def fetch_and_save_city(city_name):
             rating = float(p.get("rating", 0.0))
             review_count = int(p.get("userRatingCount", 0))
             cat = p.get("primaryTypeDisplayName", {}).get("text", "명소")
-            cost = cost_map.get(p.get("priceLevel", ""), 12000 if "카페" in cat else 20000)
+            cost = estimate_place_cost(name, cat, q, p.get("priceLevel", ""))
             score = round(rating * math.log10(review_count + 1), 3) if review_count > 0 else 0.0
             summary = p.get("editorialSummary", {}).get("text", "")
             rows.append({
@@ -1114,7 +1172,7 @@ with st.container(border=True):
     with i2:
         transport_mode = st.selectbox("🚗 이동수단 (30분 이하는 도보)", TRANSPORT_OPTIONS)
 
-    h1, h2, h3 = st.columns(3)
+    h1, h2 = st.columns(2)
     HOTEL_TIER_LABELS = {
         "호텔 (30만원 이상)": "호텔 (30만원 이상 · 2인실 1박 약 30~45만원)",
         "호텔 (30만원 이하)": "호텔 (30만원 이하 · 2인실 1박 약 12~25만원)",
@@ -1129,15 +1187,6 @@ with st.container(border=True):
         )
     with h2:
         hotel_move = st.selectbox("🔄 숙소 이동 옵션", ["고정 숙소 (연박)", "일차별 숙소 이동 (동선 최적화)"])
-    with h3:
-        total_budget_input = st.number_input(
-            "💰 총 예산 (원)",
-            min_value=50000,
-            max_value=50000000,
-            value=300000,
-            step=50000,
-            help="전체 일정·전체 인원 기준(식비·카페·입장료·교통비) 총 예산입니다. 숙박·항공·기념품 비용은 제외됩니다.",
-        )
 
     st.divider()
     # ==========================================
@@ -1375,9 +1424,7 @@ if st.session_state.show_results and st.session_state.active_city:
     visit_slots = [s for s in slots if "호텔" not in s]
     allow_repeat_kws = st.session_state.get("allow_repeat_kws", [])
 
-    total_budget = int(total_budget_input)
-    daily_budget = int(round(total_budget / max(1, days)))
-    max_day_budget_pp = int(daily_budget // max(1, int(num_people)))
+    max_day_budget_pp = None
 
     excl_list = st.session_state.excluded_places.get(city, [])
     filtered_city_df = city_df[~city_df["name"].isin(excl_list)].copy() if excl_list else city_df.copy()
@@ -1485,13 +1532,27 @@ if st.session_state.show_results and st.session_state.active_city:
                 ]
                 all_plans[pk][sv_day] = merged
 
-    # 점심/저녁 식사 누락 방지 (놀이공원 등 오전/점심/오후 내부 식사 해결 제외)
+    # 점심/저녁 식사 누락 방지 (놀이공원 등 오전/점심/오후 내부 식사 해결 제외) + 저녁/테마파크 비용 보수적 보정
     for pk in all_plans.keys():
         for d_idx in range(days):
             d_city = day_cities_map[d_idx] if d_idx < len(day_cities_map) else city
             d_pool = city_dfs.get(d_city, filtered_city_df)
             if d_idx < len(all_plans[pk]) and not all_plans[pk][d_idx].empty:
-                all_plans[pk][d_idx] = ensure_lunch_and_dinner(all_plans[pk][d_idx], d_pool, allow_repeat_kws)
+                df_d = ensure_lunch_and_dinner(all_plans[pk][d_idx], d_pool, allow_repeat_kws)
+                for r_i, r_row in df_d.iterrows():
+                    nm_s = str(r_row.get("name", ""))
+                    cat_s = str(r_row.get("cat", ""))
+                    slot_s = str(r_row.get("slot_name", ""))
+                    cur_c = int(r_row.get("cost", 0))
+                    # 기존 places.csv에 15,000원으로 잘못 저장된 테마파크 가격 즉시 보정
+                    new_c = estimate_place_cost(nm_s, cat_s, str(r_row.get("custom_kw", "")), "", slot_s)
+                    if any(k in f"{nm_s} {cat_s}".lower() for k in ["유니버설", "유니버셜", "디즈니", "해리포터", "에버랜드", "롯데월드", "usj"]):
+                        df_d.at[r_i, "cost"] = max(cur_c, new_c)
+                    # 저녁 식사는 술·안주·고기/회 등 보수적으로 최소 55,000원 ~ 65,000원 반영
+                    elif "저녁" in slot_s and str(r_row.get("simple_cat", "")) == "맛집":
+                        is_spl = any(k.lower() in f"{nm_s} {cat_s}".lower() for k in DINNER_SPLURGE_KEYWORDS)
+                        df_d.at[r_i, "cost"] = max(cur_c, 65000 if is_spl else 55000)
+                all_plans[pk][d_idx] = df_d
 
     st.markdown("---")
     st.subheader(f"📊 {city} 최적화 루트 비교 ({group_type} {int(num_people)}명 · {schedule_label} · {intensity})")
@@ -1581,19 +1642,17 @@ if st.session_state.show_results and st.session_state.active_city:
     total_move_cost = (move_cost_per_person * int(num_people)) if transport_mode != "자차/렌트" else move_cost_per_person
     local_total = total_food_act + total_move_cost
 
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3 = st.columns(3)
     if day_view == "전체 일차 보기":
-        m1.metric("총 예산 (숙박·항공·기념품 제외)", f"{int(total_budget):,}원")
-        m2.metric(f"현지 합산 ({int(num_people)}명 · 숙박/항공/기념품 제외)", f"{local_total:,}원")
-        m3.metric("총 이동거리", f"{total_dist_km:.1f}km")
-        m4.metric("총 이동시간", f"{total_move_min}분")
+        m1.metric(f"예상 현지 예산 ({int(num_people)}명 · 숙박/항공/기념품 제외)", f"약 {local_total:,}원")
+        m2.metric("총 이동거리", f"약 {total_dist_km:.1f}km")
+        m3.metric("총 이동시간", f"약 {total_move_min}분")
     else:
         sel_d = visible_days[0]
         ds_sel = day_summaries[sel_d]
-        m1.metric(f"{sel_d+1}일차 목표 예산", f"{int(daily_budget):,}원", delta="숙박·항공·기념품 제외")
-        m2.metric(f"{sel_d+1}일차 현지 합산 ({int(num_people)}명)", f"{ds_sel['local_total']:,}원", delta=f"일일 예산 대비 {int(daily_budget) - ds_sel['local_total']:+,}원")
-        m3.metric(f"{sel_d+1}일차 이동거리", f"{ds_sel['dist']:.1f}km")
-        m4.metric(f"{sel_d+1}일차 이동시간", f"{ds_sel['min']}분")
+        m1.metric(f"{sel_d+1}일차 예상 현지 예산 ({int(num_people)}명)", f"약 {ds_sel['local_total']:,}원")
+        m2.metric(f"{sel_d+1}일차 이동거리", f"약 {ds_sel['dist']:.1f}km")
+        m3.metric(f"{sel_d+1}일차 이동시간", f"약 {ds_sel['min']}분")
 
     st.markdown(f"<div style='font-size:12.5px;color:#6b7280;margin-bottom:4px;'>👇 지도 위에서 <b>1안 · 2안 · 3안</b>을 클릭해 전환하세요 &nbsp;|&nbsp; 현재: <b>{plan_choice}</b> ({PLAN_STYLES[plan_choice]['desc']})</div>", unsafe_allow_html=True)
     p_cols = st.columns(len(PLAN_STYLES))
