@@ -325,7 +325,7 @@ def make_rich_description(row, city):
     return "<br>".join(lines[:4])
 
 def insert_by_time(chunk_df, row_df, time_choices):
-    """시간대(아침/오전/점심/오후/저녁/야간, 복수 선택 가능)에 맞춰 하루 동선 내 적절한 위치에 삽입"""
+    """시간대(아침/오전/점심/오후/저녁/야간, 복수 선택)를 모두 반영해 해당 시간대 슬롯을 대체/배치"""
     if chunk_df.empty:
         return row_df.copy()
     if isinstance(time_choices, str):
@@ -337,29 +337,52 @@ def insert_by_time(chunk_df, row_df, time_choices):
         merged = pd.concat([chunk_df, row_df], ignore_index=True)
         return optimize_tsp_2opt(merged)
 
-    # 우선순위가 가장 이른 시간대 기준으로 배치
     order_map = {"아침": 0, "오전": 1, "점심": 2, "오후": 3, "저녁": 4, "야간": 5}
-    primary = min(time_list, key=lambda x: order_map.get(x, 3))
-    n = len(chunk_df)
+    sorted_times = sorted(set(time_list), key=lambda x: order_map.get(x, 3))
+    primary = sorted_times[0]
 
+    # 체크된 시간대에 해당하는 기존 슬롯 인덱스 계산 (동일 시간대 중복 방지를 위해 대체)
+    n = len(chunk_df)
+    slot_to_idx = {
+        "아침": 0,
+        "오전": min(0, max(0, n - 1)),
+        "점심": min(max(0, n // 3), max(0, n - 1)),
+        "오후": min(max(0, n // 2), max(0, n - 1)),
+        "저녁": min(max(0, (n * 2) // 3), max(0, n - 1)),
+        "야간": max(0, n - 1),
+    }
+
+    # 복수 시간대 선택 시, 해당 범위의 기존 일반 일정(필수/기념품 제외)을 제거하고 한 번에 배치
+    remove_idxs = set()
+    if len(sorted_times) >= 2:
+        start_idx = slot_to_idx[sorted_times[0]]
+        end_idx = slot_to_idx[sorted_times[-1]]
+        for i in range(start_idx, end_idx + 1):
+            if not bool(chunk_df.iloc[i].get("is_custom", False)):
+                remove_idxs.add(i)
+
+    remaining_df = chunk_df.drop(chunk_df.index[list(remove_idxs)]).reset_index(drop=True) if remove_idxs else chunk_df.copy()
+
+    # 남은 일정에서 가장 이른 선택 시간대 위치에 삽입
+    m = len(remaining_df)
+    if m == 0:
+        return row_df.copy()
     if primary == "아침":
-        return pd.concat([row_df, chunk_df], ignore_index=True)
-    if primary == "오전":
-        pos = 1 if n >= 2 else 0
-        return pd.concat([chunk_df.iloc[:pos], row_df, chunk_df.iloc[pos:]], ignore_index=True)
-    if primary == "점심":
-        mid = max(1, n // 3)
-        return pd.concat([chunk_df.iloc[:mid], row_df, chunk_df.iloc[mid:]], ignore_index=True)
-    if primary == "오후":
-        mid = max(1, n // 2)
-        return pd.concat([chunk_df.iloc[:mid], row_df, chunk_df.iloc[mid:]], ignore_index=True)
-    if primary == "저녁":
-        mid = max(1, (n * 2) // 3)
-        return pd.concat([chunk_df.iloc[:mid], row_df, chunk_df.iloc[mid:]], ignore_index=True)
-    if primary == "야간":
-        return pd.concat([chunk_df, row_df], ignore_index=True)
-    merged = pd.concat([chunk_df, row_df], ignore_index=True)
-    return optimize_tsp_2opt(merged)
+        pos = 0
+    elif primary == "오전":
+        pos = min(1, m) if m >= 2 else 0
+    elif primary == "점심":
+        pos = max(1, m // 3)
+    elif primary == "오후":
+        pos = max(1, m // 2)
+    elif primary == "저녁":
+        pos = max(1, (m * 2) // 3)
+    elif primary == "야간":
+        pos = m
+    else:
+        return optimize_tsp_2opt(pd.concat([remaining_df, row_df], ignore_index=True))
+
+    return pd.concat([remaining_df.iloc[:pos], row_df, remaining_df.iloc[pos:]], ignore_index=True)
 
 def build_day_with_strict_slots(pool_df, visit_slots, used_names, used_food_subcats, allow_repeat_keywords, optimize_mode="distance", max_day_budget_pp=None):
     avail = pool_df[~pool_df["name"].isin(used_names)].copy()
